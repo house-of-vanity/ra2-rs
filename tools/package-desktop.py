@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ICONS = ROOT / "assets" / "icons"
 
 
-def macos_bundle(binary):
+def macos_bundle(binary, *, sign=True):
     bundle = binary.parent / f"{NAME}.app"
     contents = bundle / "Contents"
     executables = contents / "MacOS"
@@ -39,7 +39,8 @@ def macos_bundle(binary):
             "NSHighResolutionCapable": True,
             "NSLocalNetworkUsageDescription": "Find nearby multiplayer games and connect to other players.",
         }, output)
-    subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True)
+    if sign:
+        subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True)
     return bundle
 
 

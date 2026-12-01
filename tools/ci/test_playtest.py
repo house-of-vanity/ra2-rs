@@ -2,6 +2,7 @@
 import os
 import io
 import json
+import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +13,36 @@ import playtest
 
 
 class ContentTests(unittest.TestCase):
+    def test_bundle_can_be_assembled_without_premature_signature(self):
+        spec = importlib.util.spec_from_file_location("desktop", playtest.ROOT / "tools/package-desktop.py")
+        desktop = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(desktop)
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "ra2-rs"
+            binary.write_bytes(b"fixture")
+            with patch.object(desktop.subprocess, "check_output", return_value="ra2-rs 0.1.0-rc2"), patch.object(desktop.subprocess, "run") as run:
+                app = desktop.macos_bundle(binary, sign=False)
+                self.assertTrue((app / "Contents/Info.plist").is_file())
+                run.assert_not_called()
+
+    def test_upload_streams_with_retry_and_checks_checksum(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "setup.exe"
+            path.write_bytes(b"fixture")
+            result = type("Result", (), {"returncode": 0, "stdout": json.dumps({"sha256": playtest.digest(path)})})()
+            with patch.object(playtest.subprocess, "run", return_value=result) as run:
+                playtest.upload(path, "https://example.test/setup.exe", "private-token")
+                args = run.call_args.args[0]
+                self.assertNotIn("private-token", " ".join(args))
+                self.assertIn("--upload-file", args)
+                self.assertIn("--retry-all-errors", args)
+                self.assertNotIn("--location", args)
+                self.assertIn("private-token", run.call_args.kwargs["input"])
+            result.stdout = json.dumps({"sha256": "0" * 64})
+            with patch.object(playtest.subprocess, "run", return_value=result):
+                with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                    playtest.upload(path, "https://example.test/setup.exe", "private-token")
+
     def test_oidc_exchange_uses_matching_audience_and_policy(self):
         calls = []
         def respond(request, timeout):

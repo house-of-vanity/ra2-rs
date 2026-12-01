@@ -118,7 +118,9 @@ def package(platform, build):
         binary = stage / "ra2-rs"
         shutil.copy2(ROOT / "dist/ra2-rs-macos-arm64", binary)
         binary.chmod(0o755)
-        app = desktop.macos_bundle(binary)
+        # Assemble the final layout before signing. Signing the engine as the
+        # main executable first would bind its signature to the app Info.plist.
+        app = desktop.macos_bundle(binary, sign=False)
         shutil.move(str(game), app / "Contents/Resources/Game")
         launcher = app / "Contents/MacOS/ra2-rs"
         launcher.rename(launcher.with_name("ra2-rs-engine"))
@@ -132,6 +134,8 @@ def package(platform, build):
             '  touch "$data/.ready"\nfi\n'
             'exec "$contents/MacOS/ra2-rs-engine" --game-dir "$data" "$@"\n', encoding="utf-8")
         launcher.chmod(0o755)
+        subprocess.run(["codesign", "--force", "--sign", "-", "--identifier",
+                        "cy.hexor.ra2-rs.engine", str(launcher.with_name("ra2-rs-engine"))], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
         image = stage / "image"
@@ -162,6 +166,27 @@ def oidc_token(server):
     return token
 
 
+def upload(path, url, token):
+    # curl streams large files using native transport and retries broken
+    # connections. Expect lets a proxy reject an upload before we send its body,
+    # preserving the actual HTTP error (e.g. 413) instead of a Windows TLS reset.
+    # Pass credentials over stdin rather than exposing them in process arguments.
+    if any(c in token for c in '\r\n"\\'):
+        raise ValueError("Invalid deploy token")
+    result = subprocess.run([
+        "curl", "--config", "-", "--http1.1", "--silent", "--show-error",
+        "--fail-with-body", "--retry", "4", "--retry-all-errors",
+        "--retry-delay", "3", "--connect-timeout", "30", "--max-time", "600",
+        "--header", "Expect: 100-continue", "--header", "Content-Type: application/octet-stream",
+        "--upload-file", str(path), url,
+    ], input=f'header = "Authorization: Bearer {token}"\n', text=True, capture_output=True)
+    if result.returncode:
+        detail = (result.stderr + "\n" + result.stdout).replace(token, "[masked]")
+        raise RuntimeError(f"Upload failed for {path.name}: {detail[:2000]}")
+    if json.loads(result.stdout).get("sha256") != digest(path):
+        raise ValueError("OpenArtifact upload checksum mismatch")
+
+
 def publish(build, platform):
     base = os.environ["PLAYTEST_REPOSITORY_URL"].rstrip("/")
     parts = urlsplit(base)
@@ -172,20 +197,7 @@ def publish(build, platform):
     token = oidc_token(f"{parts.scheme}://{parts.netloc}")
     for path in sorted((ROOT / "dist/playtest").iterdir()):
         url = f"{base}/ra2-rs/playtest/{quote(build)}/{platform}/{quote(path.name)}"
-        # Do not forward the upload credential through redirects.
-        from urllib.request import HTTPRedirectHandler, build_opener
-        class NoRedirect(HTTPRedirectHandler):
-            def redirect_request(self, *args, **kwargs):
-                raise ValueError("Upload redirects are not allowed")
-        with path.open("rb") as stream:
-            request = Request(url, data=stream, method="PUT", headers={
-                "Authorization": "Bearer " + token,
-                "Content-Length": str(path.stat().st_size), "Content-Type": "application/octet-stream",
-            })
-            with build_opener(NoRedirect).open(request, timeout=600) as response:
-                result = json.load(response)
-        if result.get("sha256") != digest(path):
-            raise ValueError("OpenArtifact upload checksum mismatch")
+        upload(path, url, token)
         print(f"Published {path.name}")
 
 
