@@ -1,0 +1,81 @@
+"""Content packaging invariants; no game installation or network required."""
+import os
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import playtest
+
+
+class ContentTests(unittest.TestCase):
+    def test_oidc_exchange_uses_matching_audience_and_policy(self):
+        calls = []
+        def respond(request, timeout):
+            calls.append(request)
+            return io.BytesIO(json.dumps({"value": "test-jwt"} if len(calls) == 1 else {"access_token": "test-deploy-token"}).encode())
+        env = {
+            "ACTIONS_ID_TOKEN_REQUEST_URL": "https://example.test/id?api-version=1",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "test-request-token",
+            "PLAYTEST_OIDC_POLICY": "github-ra2-playtest-publish",
+        }
+        with patch.dict(os.environ, env), patch.object(playtest, "urlopen", side_effect=respond), patch("builtins.print") as output:
+            self.assertEqual(playtest.oidc_token("https://repo.hexor.cy"), "test-deploy-token")
+        self.assertTrue(calls[0].full_url.endswith("&audience=https%3A%2F%2Frepo.hexor.cy"))
+        self.assertEqual(calls[0].get_header("Authorization"), "Bearer test-request-token")
+        self.assertEqual(calls[1].full_url, "https://repo.hexor.cy/api/v1/auth/oidc/exchange")
+        self.assertEqual(json.loads(calls[1].data), {"policy": env["PLAYTEST_OIDC_POLICY"], "token": "test-jwt"})
+        self.assertEqual([call.args[0] for call in output.call_args_list], ["::add-mask::test-jwt", "::add-mask::test-deploy-token"])
+
+    def test_content_archive_and_exclusions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "game"
+            root.mkdir()
+            for name in ("Components.cfz", "RA2.cfz", "Events.txt", "Teams/Teams.txt", "AI/Teams.txt", "UI/menu.gib", "Arenas/test.map", "Components/test.gmf", "Robot Arena 2.exe", "python22.dll", "DirectX81/setup.exe", "Scripts/Main.py", "ra2.cfg", "Teams/old.bak"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"fixture")
+            output = Path(temp) / "content.zip"
+            playtest.archive(root, output)
+            with zipfile.ZipFile(output) as bundle:
+                names = set(bundle.namelist())
+                self.assertIn("Teams/Teams.txt", names)
+                self.assertIn("UI/menu.gib", names)
+                self.assertTrue(all(playtest.allowed(name) for name in names))
+                self.assertFalse(any(name.endswith((".exe", ".dll", ".bak", ".cfg", ".py")) for name in names))
+            self.assertEqual(playtest.digest(output), output.with_suffix(".zip.sha256").read_text().split()[0])
+            with self.assertRaises(FileExistsError):
+                playtest.archive(root, output)
+            self.assertTrue((root / "Robot Arena 2.exe").is_file())
+
+    def test_reject_unsafe_and_unexpected_members(self):
+        for name in ("../RA2.cfz", "/UI/test", "UI/../../test", "UI/a.exe", "UI/a.DLL", "UI/C:/test", "UI\\test", "DirectX81/test", "Scripts/Main.py", "UI/.hidden", "UI/a:stream"):
+            with self.subTest(name=name):
+                self.assertFalse(playtest.allowed(name))
+
+    def test_wrong_checksum_does_not_extract(self):
+        with tempfile.TemporaryDirectory() as temp:
+            archive = Path(temp) / "content.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("RA2.cfz", b"test")
+            class Response:
+                url = "https://example.test/content.zip"
+                def __enter__(self):
+                    self.stream = archive.open("rb")
+                    return self
+                def read(self, size):
+                    return self.stream.read(size)
+                def __exit__(self, *args):
+                    self.stream.close()
+            target = Path(temp) / "extracted"
+            with patch.dict(os.environ, PLAYTEST_CONTENT_URL=Response.url, PLAYTEST_CONTENT_SHA256="0" * 64), patch.object(playtest, "urlopen", return_value=Response()):
+                with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                    playtest.download_content(target)
+            self.assertEqual(list(target.iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

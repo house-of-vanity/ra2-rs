@@ -1,0 +1,41 @@
+# Apply as an OpenArtifact administrator to the existing raw hosted repository
+# binaries. No GitHub secrets or deploy tokens are needed.
+apiVersion: openartifact.io/v1
+kind: ServiceAccount
+metadata:
+  name: ra2-playtest-publisher
+spec:
+  description: Publishes ra2-rs playtest installers from GitHub Actions
+---
+apiVersion: openartifact.io/v1
+kind: PermissionTarget
+metadata:
+  name: ra2-playtest-publish
+spec:
+  repository_filter: '^binaries$'
+  path_pattern: '^ra2-rs/playtest/.*$'
+  actions: [read, write]
+  assignments:
+    users: [ra2-playtest-publisher]
+---
+apiVersion: openartifact.io/v1
+kind: OIDCTrustPolicy
+metadata:
+  name: github-ra2-playtest-publish
+spec:
+  issuer: https://token.actions.githubusercontent.com
+  audience: https://repo.hexor.cy
+  service_account: ra2-playtest-publisher
+  token_ttl_seconds: 900
+  enabled: true
+  conditions:
+    - claim: repository
+      patterns: [house-of-vanity/ra2-rs]
+    - claim: ref
+      patterns: ['refs/tags/*']
+    - claim: workflow_ref
+      patterns: ['house-of-vanity/ra2-rs/.github/workflows/playtest.yml@refs/tags/*']
+    - claim: environment
+      patterns: [playtest]
+    - claim: event_name
+      patterns: [push]

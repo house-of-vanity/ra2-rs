@@ -2,9 +2,18 @@
 set -euo pipefail
 
 platform=${1:?specify the release platform}
+kind=${2:-release}
+case "$kind" in
+  release|playtest) ;;
+  *) echo "Unknown build kind: $kind" >&2; exit 1 ;;
+esac
 toolchain=$(sed -n 's/^rust-version = "\([^"]*\)"$/\1/p' Cargo.toml)
 version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)
-if [[ -z "$toolchain" || "${RELEASE_TAG:?}" != "v$version" ]]; then
+if [[ -z "$toolchain" || -z "$version" ]]; then
+  echo "Expected a Rust toolchain and version in Cargo.toml" >&2
+  exit 1
+fi
+if [[ "$kind" == release && "${RELEASE_TAG:?}" != "v$version" ]]; then
   echo "Expected a Rust toolchain and release tag v$version in Cargo.toml" >&2
   exit 1
 fi

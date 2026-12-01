@@ -1,0 +1,208 @@
+"""Build content-only ZIPs, package private playtests and upload directly to OpenArtifact."""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+from urllib.parse import quote, urlsplit
+from urllib.request import Request, urlopen
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+DIRECTORIES = (
+    "AI", "Arenas", "Components", "Custom Textures", "Music", "Robot Designs",
+    "Sounds", "Teams", "Texture Library", "Tutorials", "UI",
+)
+FILES = ("Components.cfz", "RA2.cfz", "Events.txt", "Events_2Player.txt", "max_sphere.gmf", "ReadMe.txt")
+JUNK = {".exe", ".dll", ".com", ".bat", ".cmd", ".msi", ".cab", ".pyc", ".scc", ".bak", ".tmp", ".log", ".url"}
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def validate(root):
+    for name in ("Components.cfz", "RA2.cfz", "Events.txt", "Teams/Teams.txt", "AI/Teams.txt"):
+        if not (root / name).is_file():
+            raise ValueError(f"Missing game content: {name}")
+    for name in ("UI", "Components", "Arenas"):
+        if not (root / name).is_dir():
+            raise ValueError(f"Missing game directory: {name}")
+
+
+def allowed(name):
+    path = PurePosixPath(name)
+    return (
+        bool(path.parts) and not path.is_absolute()
+        and all(p not in (".", "..") and ":" not in p and not p.startswith(".") for p in path.parts)
+        and "\\" not in name
+        and (path.parts[0] in DIRECTORIES or name in FILES)
+        and path.suffix.lower() not in JUNK
+        and path.name.lower() not in {"thumbs.db", "desktop.ini"}
+    )
+
+
+def archive(source, output):
+    source, output = source.resolve(), output.resolve()
+    validate(source)
+    if output.is_relative_to(source):
+        raise ValueError("Write the archive outside the game directory")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    files = sorted(p for p in source.rglob("*") if p.is_file() and allowed(p.relative_to(source).as_posix()))
+    if any(p.is_symlink() or not p.resolve().is_relative_to(source) for p in files):
+        raise ValueError("Symlinks are not allowed in game content")
+    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
+        for path in files:
+            bundle.write(path, path.relative_to(source).as_posix())
+    with zipfile.ZipFile(output) as bundle:
+        if bundle.testzip() is not None:
+            raise ValueError("Archive integrity check failed")
+    checksum = digest(output)
+    output.with_suffix(output.suffix + ".sha256").write_text(f"{checksum}  {output.name}\n", encoding="utf-8")
+    print(f"{output}\n{len(files)} files, {output.stat().st_size} bytes\nSHA256 {checksum}")
+
+
+def download_content(destination):
+    url = os.environ["PLAYTEST_CONTENT_URL"]
+    checksum = os.environ["PLAYTEST_CONTENT_SHA256"].lower()
+    if urlsplit(url).scheme != "https" or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        raise ValueError("Set an HTTPS content URL and its SHA-256")
+    destination.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory() as temp:
+        archive_path = Path(temp) / "content.zip"
+        # Never log the URL: it may contain a private download credential.
+        with urlopen(url, timeout=180) as response, archive_path.open("wb") as output:
+            if urlsplit(response.url).scheme != "https":
+                raise ValueError("Content download redirected away from HTTPS")
+            shutil.copyfileobj(response, output)
+        if digest(archive_path) != checksum:
+            raise ValueError("Content archive SHA-256 mismatch")
+        with zipfile.ZipFile(archive_path) as bundle:
+            seen = set()
+            for entry in bundle.infolist():
+                name = entry.filename.rstrip("/")
+                if not allowed(name) or stat.S_ISLNK(entry.external_attr >> 16):
+                    raise ValueError("Unexpected or unsafe entry in content archive")
+                key = name.casefold()
+                if key in seen:
+                    raise ValueError("Duplicate content archive entry")
+                seen.add(key)
+                bundle.extract(entry, destination)
+    validate(destination)
+
+
+def package(platform, build):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}", build):
+        raise ValueError("Invalid build identifier")
+    stage = ROOT / "build/playtest"
+    stage.mkdir(parents=True, exist_ok=False)
+    game = stage / "Game"
+    download_content(game)
+    dist = ROOT / "dist/playtest"
+    dist.mkdir(parents=True, exist_ok=True)
+    if platform == "windows-x86_64":
+        shutil.copy2(ROOT / "dist/ra2-rs-windows-x86_64.exe", game / "ra2-rs.exe")
+        compiler = Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Inno Setup 6/ISCC.exe"
+        subprocess.run([str(compiler), f"/DBuildId={build}", f"/DGameDir={game}", f"/O{dist}", str(ROOT / "tools/ci/playtest.iss")], check=True)
+    else:
+        spec = importlib.util.spec_from_file_location("desktop", ROOT / "tools/package-desktop.py")
+        desktop = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(desktop)
+        binary = stage / "ra2-rs"
+        shutil.copy2(ROOT / "dist/ra2-rs-macos-arm64", binary)
+        binary.chmod(0o755)
+        app = desktop.macos_bundle(binary)
+        shutil.move(str(game), app / "Contents/Resources/Game")
+        launcher = app / "Contents/MacOS/ra2-rs"
+        launcher.rename(launcher.with_name("ra2-rs-engine"))
+        launcher.write_text(
+            '#!/bin/sh\nset -eu\n'
+            'contents=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\n'
+            f'data="$HOME/Library/Application Support/ra2-rs/playtest/{build}"\n'
+            'if [ ! -f "$data/.ready" ]; then\n'
+            '  mkdir -p "$data"\n'
+            '  ditto "$contents/Resources/Game" "$data"\n'
+            '  touch "$data/.ready"\nfi\n'
+            'exec "$contents/MacOS/ra2-rs-engine" --game-dir "$data" "$@"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+        subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+        image = stage / "image"
+        image.mkdir()
+        shutil.move(str(app), image / app.name)
+        (image / "Applications").symlink_to("/Applications")
+        subprocess.run(["hdiutil", "create", "-volname", "ra2-rs Playtest", "-srcfolder", str(image), "-format", "UDZO", str(dist / f"ra2-rs-{build}-macos-arm64.dmg")], check=True)
+        subprocess.run(["hdiutil", "verify", str(dist / f"ra2-rs-{build}-macos-arm64.dmg")], check=True)
+    files = sorted(dist.iterdir())
+    (dist / "SHA256SUMS").write_text("".join(f"{digest(p)}  {p.name}\n" for p in files), encoding="utf-8")
+
+
+def oidc_token(server):
+    request_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+    separator = "&" if "?" in request_url else "?"
+    request = Request(request_url + separator + "audience=" + quote(server, safe=""), headers={
+        "Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],
+    })
+    with urlopen(request, timeout=30) as response:
+        jwt = json.load(response)["value"]
+    print("::add-mask::" + jwt, flush=True)
+    payload = json.dumps({"policy": os.environ["PLAYTEST_OIDC_POLICY"], "token": jwt}).encode()
+    request = Request(server + "/api/v1/auth/oidc/exchange", data=payload,
+                      headers={"Content-Type": "application/json"})
+    with urlopen(request, timeout=30) as response:
+        token = json.load(response)["access_token"]
+    print("::add-mask::" + token, flush=True)
+    return token
+
+
+def publish(build, platform):
+    base = os.environ["PLAYTEST_REPOSITORY_URL"].rstrip("/")
+    parts = urlsplit(base)
+    if parts.scheme != "https" or not parts.netloc or parts.query or parts.fragment or parts.username:
+        raise ValueError("Expected an HTTPS OpenArtifact raw repository URL")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}", build) or platform not in ("windows-x86_64", "macos-arm64"):
+        raise ValueError("Invalid publication path")
+    token = oidc_token(f"{parts.scheme}://{parts.netloc}")
+    for path in sorted((ROOT / "dist/playtest").iterdir()):
+        url = f"{base}/ra2-rs/playtest/{quote(build)}/{platform}/{quote(path.name)}"
+        # Do not forward the upload credential through redirects.
+        from urllib.request import HTTPRedirectHandler, build_opener
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                raise ValueError("Upload redirects are not allowed")
+        with path.open("rb") as stream:
+            request = Request(url, data=stream, method="PUT", headers={
+                "Authorization": "Bearer " + token,
+                "Content-Length": str(path.stat().st_size), "Content-Type": "application/octet-stream",
+            })
+            with build_opener(NoRedirect).open(request, timeout=600) as response:
+                result = json.load(response)
+        if result.get("sha256") != digest(path):
+            raise ValueError("OpenArtifact upload checksum mismatch")
+        print(f"Published {path.name}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    create = commands.add_parser("archive")
+    create.add_argument("source", type=Path)
+    create.add_argument("output", type=Path)
+    for name in ("package", "publish"):
+        command = commands.add_parser(name)
+        command.add_argument("platform", choices=("windows-x86_64", "macos-arm64"))
+        command.add_argument("build")
+    args = parser.parse_args()
+    if args.command == "archive":
+        archive(args.source, args.output)
+    elif args.command == "package":
+        package(args.platform, args.build)
+    else:
+        publish(args.build, args.platform)
