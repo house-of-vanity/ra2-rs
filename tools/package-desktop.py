@@ -9,12 +9,13 @@ import subprocess
 
 
 NAME = "ra2-rs"
+APP_NAME = "BobotArena2"
 ROOT = Path(__file__).resolve().parents[1]
 ICONS = ROOT / "assets" / "icons"
 
 
 def macos_bundle(binary, *, sign=True):
-    bundle = binary.parent / f"{NAME}.app"
+    bundle = binary.parent / f"{APP_NAME}.app"
     contents = bundle / "Contents"
     executables = contents / "MacOS"
     resources = contents / "Resources"
@@ -32,7 +33,8 @@ def macos_bundle(binary, *, sign=True):
             "CFBundleIconFile": f"{NAME}.icns",
             "CFBundleIdentifier": "cy.hexor.ra2-rs",
             "CFBundleInfoDictionaryVersion": "6.0",
-            "CFBundleName": NAME,
+            "CFBundleName": APP_NAME,
+            "CFBundleDisplayName": APP_NAME,
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": release,
             "CFBundleVersion": build,
@@ -64,7 +66,7 @@ def linux_launcher(binary):
         "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t",
     }))
     desktop.write_text(
-        f"[Desktop Entry]\nType=Application\nName={NAME}\n"
+        f"[Desktop Entry]\nType=Application\nName={APP_NAME}\n"
         f'Exec="{argument}"\nIcon={NAME}\nStartupWMClass={NAME}\n'
         "Categories=Game;\nTerminal=false\n",
         encoding="utf-8",

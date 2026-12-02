@@ -35,11 +35,11 @@ def package():
     launcher.chmod(0o755)
     desktop = stage / 'usr/share/applications/ra2-rs.desktop'
     desktop.parent.mkdir(parents=True)
-    desktop.write_text('[Desktop Entry]\nType=Application\nName=Robot Arena 2\nExec=ra2-rs\nTerminal=false\nCategories=Game;Simulation;\n', encoding='utf-8')
+    desktop.write_text('[Desktop Entry]\nType=Application\nName=BobotArena2\nExec=ra2-rs\nTerminal=false\nCategories=Game;Simulation;\n', encoding='utf-8')
     license_path = stage / 'usr/share/licenses/ra2-rs/Ubuntu-LICENSE.txt'
     license_path.parent.mkdir(parents=True)
     shutil.copyfile(playtest.ROOT / 'assets/fonts/Ubuntu-LICENSE.txt', license_path)
-    metadata = ['pkgname = ra2-rs', f'pkgver = {pkgver}', 'pkgdesc = Robot Arena 2 native playtest with game content',
+    metadata = ['pkgname = ra2-rs', f'pkgver = {pkgver}', 'pkgdesc = BobotArena2 native playtest with game content',
                 'arch = x86_64', f'builddate = {int(os.environ.get("SOURCE_DATE_EPOCH", "0"))}',
                 f'size = {sum(p.stat().st_size for p in stage.rglob("*") if p.is_file())}',
                 *[f'depend = {name}' for name in DEPENDENCIES]]

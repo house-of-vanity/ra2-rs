@@ -160,7 +160,7 @@ def package(platform, build):
         image.mkdir()
         shutil.move(str(app), image / app.name)
         (image / "Applications").symlink_to("/Applications")
-        subprocess.run(["hdiutil", "create", "-volname", "ra2-rs Playtest", "-srcfolder", str(image), "-format", "UDZO", str(dist / f"ra2-rs-{version}-macos-arm64.dmg")], check=True)
+        subprocess.run(["hdiutil", "create", "-volname", "BobotArena2", "-srcfolder", str(image), "-format", "UDZO", str(dist / f"ra2-rs-{version}-macos-arm64.dmg")], check=True)
         subprocess.run(["hdiutil", "verify", str(dist / f"ra2-rs-{version}-macos-arm64.dmg")], check=True)
     files = sorted(dist.iterdir())
     (dist / "SHA256SUMS").write_text("".join(f"{digest(p)}  {p.name}\n" for p in files), encoding="utf-8")

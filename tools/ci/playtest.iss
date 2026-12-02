@@ -1,9 +1,9 @@
 [Setup]
 AppId=cy.hexor.ra2-rs.playtest
-AppName=ra2-rs Playtest
+AppName=BobotArena2
 AppVersion={#ReleaseVersion}
 DefaultDirName={localappdata}\Programs\ra2-rs-playtest
-DefaultGroupName=ra2-rs Playtest
+DefaultGroupName=BobotArena2
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -17,8 +17,12 @@ UninstallDisplayIcon={app}\ra2-rs.exe
 Source: "{#GameDir}\*"; DestDir: "{app}"; Excludes: "Teams\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#GameDir}\Teams\*"; DestDir: "{app}\Teams"; Flags: onlyifdoesntexist uninsneveruninstall recursesubdirs createallsubdirs
 
+[InstallDelete]
+Type: files; Name: "{userprograms}\ra2-rs Playtest\ra2-rs Playtest.lnk"
+Type: dirifempty; Name: "{userprograms}\ra2-rs Playtest"
+
 [Icons]
-Name: "{group}\ra2-rs Playtest"; Filename: "{app}\ra2-rs.exe"; WorkingDir: "{app}"
+Name: "{group}\BobotArena2"; Filename: "{app}\ra2-rs.exe"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\ra2-rs.exe"; Description: "Launch ra2-rs Playtest"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ra2-rs.exe"; Description: "Launch BobotArena2"; Flags: nowait postinstall skipifsilent

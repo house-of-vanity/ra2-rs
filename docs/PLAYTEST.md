@@ -1,4 +1,4 @@
-# Playtest installers
+# BobotArena2 playtest installers
 
 Release tags (`vMAJOR.MINOR.PATCH`, optionally `-alphaN`, `-betaN` or `-rcN`)
 build a Windows x64 per-user installer and an Apple Silicon DMG in
@@ -117,12 +117,16 @@ should verify all listed files and their checksums.
 
 ## Installation
 
+The installed application is named **BobotArena2** in Windows search, macOS
+Finder/Spotlight and the Arch desktop menu. Package names, application IDs and
+user-data paths remain stable for upgrades.
+
 Windows installs the engine and content into
-`%LOCALAPPDATA%\Programs\ra2-rs-playtest`, with a Start menu shortcut and an
+`%LOCALAPPDATA%\Programs\ra2-rs-playtest`, with a `BobotArena2` Start menu shortcut and an
 uninstaller. Existing Teams files survive upgrades and uninstall. Other packaged
 content is refreshed on upgrade. User-created files are not explicitly deleted.
 
-On macOS, drag `ra2-rs.app` to Applications. The app includes all content and
+On macOS, drag `BobotArena2.app` to Applications. The app includes all content and
 copies it on first launch to
 `~/Library/Application Support/ra2-rs/playtest/<tag>` so teams and settings
 are writable outside the signed application. Each build has independent local

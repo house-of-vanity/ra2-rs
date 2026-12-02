@@ -6,7 +6,7 @@ It uses the Ubuntu 22.04 Linux build, the existing SHA-256-pinned content ZIP,
 and `bsdtar`/`zstd`, following Tsunagi's packaging approach.
 
 The package installs the engine in `/usr/lib/ra2-rs`, content in
-`/usr/share/ra2-rs/Game`, and a desktop entry and `/usr/bin/ra2-rs` launcher.
+`/usr/share/ra2-rs/Game`, and a **BobotArena2** desktop entry and `/usr/bin/ra2-rs` launcher.
 The launcher creates a writable copy per package version under
 `${XDG_DATA_HOME:-$HOME/.local/share}/ra2-rs/versions`. AI, teams, robot designs,
 custom textures and `.ra2-rs` settings share persistent directories in `user/`.
