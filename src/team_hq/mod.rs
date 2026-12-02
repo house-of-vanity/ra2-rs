@@ -492,8 +492,8 @@ fn patch_image(w: &mut Widget, name: &str, path: &str) {
 }
 fn team_cell(assets: &LegacyAssets, team: &Team) -> Option<Arc<Widget>> {
     let mut cell = (*assets.widget("teamhq/team_cell.gib").ok()?).clone();
-    editor::panels::text(&mut cell, "team name textbox", &team.name());
-    editor::panels::text(&mut cell, "team motto textbox", &team.motto());
+    legacy_ui::widgets::text(&mut cell, "team name textbox", &team.name());
+    legacy_ui::widgets::text(&mut cell, "team motto textbox", &team.motto());
     patch_image(&mut cell, "logo img", &team.logo());
     Some(Arc::new(cell))
 }
@@ -522,8 +522,8 @@ fn robot_cells(hq: &Headquarters, id: usize, assets: &mut LegacyAssets) -> Vec<C
         if let Some(w) = &mut cell {
             let mut image = "teamhq/nobot.bmp".to_string();
             if let Some(robot) = &robot {
-                editor::panels::text(w, "bot name", &robot.name);
-                editor::panels::text(
+                legacy_ui::widgets::text(w, "bot name", &robot.name);
+                legacy_ui::widgets::text(
                     w,
                     "weight class",
                     match robot.weight_class {
@@ -676,7 +676,7 @@ fn sync(
         if let Ok(mut w) = assets.widget(file) {
             if matches!(dialog, Dialog::Team(_)) {
                 // Teams.txt stores each motto on one physical line. Keep visual wrapping.
-                editor::panels::patch(
+                legacy_ui::widgets::patch(
                     std::sync::Arc::make_mut(&mut w),
                     "team motto input textbox",
                     "AllowNewlines",
@@ -805,14 +805,14 @@ fn sync(
             && let Some(panel) = ui.slots.get_mut("hq content group")
         {
             let panel = Arc::make_mut(panel);
-            editor::panels::patch(
+            legacy_ui::widgets::patch(
                 panel,
                 "robot grid",
                 "RowHeight",
                 &(rect.height() / 3.).to_string(),
             );
             let width = rect.width() / 2.;
-            editor::panels::patch(
+            legacy_ui::widgets::patch(
                 panel,
                 "robot grid",
                 "ColWidths",

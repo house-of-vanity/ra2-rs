@@ -1,14 +1,14 @@
 //! Original GIFF bitmap fonts: ASCII metrics and an embedded ARGB4444 TGA atlas.
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Glyph {
     pub uv: [f32; 4],
     pub advance: i32,
     pub left: i32,
     pub top: i32,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BitmapFont {
     pub line_height: i32,
     pub baseline: i32,

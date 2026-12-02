@@ -112,9 +112,8 @@ impl Layout<'_> {
     ) {
         if let Some(font) = self
             .assets
-            .fonts
-            .get(font)
-            .or_else(|| self.assets.fonts.get("fg_mcn14"))
+            .font(font)
+            .or_else(|| self.assets.font("fg_mcn14"))
         {
             self.frame
                 .pixels
@@ -154,8 +153,11 @@ impl Layout<'_> {
                 .collect::<Vec<_>>()
                 .try_into()
                 .unwrap_or([1.0; 4]);
-            if let Some(f) = self.assets.fonts.get(font) {
-                let origin = pen + Vec2::Y * f.baseline as f32;
+            if let Some(f) = self.assets.font(font) {
+                // GIFF's nominal baseline can be above the tallest visible ink.
+                // DisplayBox positions are top edges: use measured ascent so
+                // capitals are not cut off by the containing panel's clip.
+                let origin = pen + Vec2::Y * f.ascent as f32;
                 let size = self
                     .frame
                     .pixels
@@ -173,7 +175,12 @@ impl Layout<'_> {
             self.text(
                 "fg_mcn14",
                 text,
-                r.min + Vec2::Y * 12.0,
+                r.min
+                    + Vec2::Y
+                        * self
+                            .assets
+                            .font("fg_mcn14")
+                            .map_or(12., |f| f.ascent as f32),
                 [1.0; 4],
                 clip.intersect(r),
                 true,
@@ -199,6 +206,8 @@ impl Layout<'_> {
         } else {
             w.value("Columns").parse::<usize>().unwrap_or(1).max(1)
         };
+        let widths = w.numbers("ColumnWidths");
+        let explicit = widths.len() == columns && widths.iter().all(|v| v.is_finite() && *v > 0.);
         let visible = if horizontal {
             (r.width() / column_width).floor() as usize
         } else {
@@ -216,7 +225,11 @@ impl Layout<'_> {
             let x = if horizontal {
                 (index as i32 - scroll as i32) as f32 * column_width
             } else {
-                (index % columns) as f32 * column_width
+                if explicit {
+                    widths[..index % columns].iter().sum()
+                } else {
+                    (index % columns) as f32 * column_width
+                }
             };
             let y = if horizontal {
                 0.0
@@ -228,7 +241,11 @@ impl Layout<'_> {
                 r.min
                     + Vec2::new(
                         x + if horizontal || columns > 1 {
-                            column_width
+                            if explicit {
+                                widths[index % columns]
+                            } else {
+                                column_width
+                            }
                         } else {
                             r.width()
                         },
@@ -268,13 +285,32 @@ impl Layout<'_> {
                 );
             }
             if !cell.label.is_empty() {
+                let font_name = if w.value("_Font").is_empty() {
+                    "fg_mcn14"
+                } else {
+                    w.value("_Font")
+                };
+                let label = if w.value("CellWrap") == "false" {
+                    self.assets
+                        .font(font_name)
+                        .map(|font| {
+                            super::text_field::fit_label(
+                                font,
+                                &cell.label,
+                                (cr.width() - 6.).max(0.),
+                            )
+                        })
+                        .unwrap_or_else(|| std::borrow::Cow::Borrowed(cell.label.as_str()))
+                } else {
+                    std::borrow::Cow::Borrowed(cell.label.as_str())
+                };
                 self.text(
-                    "fg_mcn14",
-                    &cell.label,
+                    font_name,
+                    &label,
                     cr.min + Vec2::new(3.0, 14.0),
-                    [1.0; 4],
+                    color(w, "_ForeColor", [1.; 4]),
                     clip.intersect(cr).intersect(r),
-                    true,
+                    w.value("CellWrap") != "false",
                 );
             }
             let border = if cell.selected || highlighted {
@@ -399,7 +435,20 @@ impl Layout<'_> {
             }
             if w.kind == "Background" {
                 for child in &w.children {
-                    self.walk(child, r, Some(r), clip, owner, None, depth + 1);
+                    if w.flag("Tiling")
+                        && child.kind == "Image"
+                        && let Some(image) = self.assets.image(child.value("_Filename"))
+                    {
+                        self.frame.pixels.tiled(
+                            image,
+                            r,
+                            color(child, "_ForeColor", [1.; 4]),
+                            child.flag("_Alpha"),
+                            clip,
+                        );
+                    } else {
+                        self.walk(child, r, Some(r), clip, owner, None, depth + 1);
+                    }
                 }
             }
             if w.kind == "Scroller" {
@@ -420,12 +469,9 @@ impl Layout<'_> {
                 self.frame
                     .pixels
                     .border(r, width, color(w, "Outer", [0.6, 0.6, 0.6, 1.0]), clip);
-                self.frame.pixels.border(
-                    Rect::from_corners(r.min + Vec2::splat(width), r.max - Vec2::splat(width)),
-                    width,
-                    color(w, "Inner", [1.0; 4]),
-                    clip,
-                );
+                // Width is the total stroke, not two nested strokes. Painting
+                // Inner as another full-width border made every native panel
+                // and input conspicuously thicker and brighter than the game.
             }
             if w.kind != "Background" {
                 for child in &w.children {
@@ -625,9 +671,8 @@ impl Layout<'_> {
                 && child.kind == "Text"
                 && let Some(font) = self
                     .assets
-                    .fonts
-                    .get(child.value("_Font"))
-                    .or_else(|| self.assets.fonts.get("fg_mcn14"))
+                    .font(child.value("_Font"))
+                    .or_else(|| self.assets.font("fg_mcn14"))
             {
                 let text = override_text.unwrap_or(child.value("_Text"));
                 let tint = color(child, "_ForeColor", [1.; 4]);
@@ -828,7 +873,55 @@ pub fn compose(assets: &LegacyAssets, state: &State, width: usize, height: usize
         layout.frame.fields.clear();
     }
     for dialog in &state.dialogs {
+        // Only the top modal owns input. Its backdrop reuses the visible Cancel
+        // action, so every caller gets identical dismissal/rollback semantics.
+        layout.frame.hits.clear();
+        layout.frame.fields.clear();
+        let modal = effective_bounds(dialog, bounds, None);
         layout.walk(dialog, bounds, None, bounds, "", None, 0);
+        let cancel = [
+            "cancel button",
+            "no button",
+            "close button",
+            "resume button",
+            "ok button",
+        ]
+        .iter()
+        .find_map(|candidate| {
+            layout
+                .frame
+                .hits
+                .iter()
+                .find(|h| h.name.to_ascii_lowercase().rsplit('/').next() == Some(candidate))
+                .map(|h| h.name.clone())
+        });
+        let backdrop = |name: String, rect: Rect| Hit {
+            name,
+            owner: String::new(),
+            kind: "ModalBackdrop".into(),
+            rect,
+            clip: bounds,
+            editable: false,
+            max_chars: 0,
+            horizontal: false,
+            reversed: false,
+        };
+        if let Some(cancel) = cancel {
+            layout.frame.hits.insert(0, backdrop(cancel, bounds));
+        }
+        layout.frame.hits.insert(
+            if layout
+                .frame
+                .hits
+                .first()
+                .is_some_and(|h| h.kind == "ModalBackdrop")
+            {
+                1
+            } else {
+                0
+            },
+            backdrop(String::new(), modal),
+        );
     }
     if let Some(name) = &state.popup
         && let Some(r) = layout.frame.regions.get(name).copied()
@@ -909,6 +1002,130 @@ pub fn compose(assets: &LegacyAssets, state: &State, width: usize, height: usize
 #[cfg(test)]
 mod visibility_tests {
     use super::*;
+    #[test]
+    fn modal_backdrop_routes_cancel_and_inside_window_is_shielded() {
+        use super::super::controls::node;
+        let dialog = node(
+            "Window",
+            "dialog",
+            [10., 10., 60., 50.],
+            vec![node(
+                "Button",
+                "cancel button",
+                [10., 30., 30., 16.],
+                vec![],
+            )],
+        );
+        let mut state = State {
+            dialogs: vec![std::sync::Arc::new(dialog)],
+            ..Default::default()
+        };
+        let assets = LegacyAssets::default();
+        let frame = compose(&assets, &state, 100, 100);
+        let hit = |p: Vec2| {
+            frame
+                .hits
+                .iter()
+                .rev()
+                .find(|h| h.rect.contains(p) && h.clip.contains(p))
+                .unwrap()
+        };
+        assert_eq!(hit(Vec2::new(1., 1.)).name, "cancel button");
+        assert!(hit(Vec2::new(15., 15.)).name.is_empty());
+        assert_eq!(hit(Vec2::new(25., 45.)).name, "cancel button");
+        state.dialogs.push(std::sync::Arc::new(node(
+            "Window",
+            "nested",
+            [25., 25., 30., 30.],
+            vec![node("Button", "close button", [2., 2., 20., 12.], vec![])],
+        )));
+        let frame = compose(&assets, &state, 100, 100);
+        assert!(!frame.hits.iter().any(|h| h.name == "cancel button"));
+        assert_eq!(frame.hits[0].name, "close button");
+    }
+    #[test]
+    fn table_columns_use_individual_widths_and_scroll_complete_rows() {
+        use super::super::controls::Controls;
+        let assets = LegacyAssets::default();
+        let table = Controls(&assets).table("rooms", [0., 0., 200., 48.], &[100., 30., 70.], false);
+        let mut state = State {
+            root: Some(std::sync::Arc::new(table)),
+            ..Default::default()
+        };
+        state.cells.insert(
+            "rooms".into(),
+            (0..12)
+                .map(|i| Cell {
+                    key: format!("room:{}", i / 3),
+                    label: i.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        let frame = compose(&assets, &state, 200, 48);
+        let cells: Vec<_> = frame.hits.iter().filter(|h| h.kind == "Cell").collect();
+        assert_eq!(cells[0].rect.width(), 100.);
+        assert_eq!(cells[1].rect.min.x, 100.);
+        assert_eq!(cells[1].rect.width(), 30.);
+        assert_eq!(cells[2].rect.min.x, 130.);
+        assert_eq!(frame.scroll_limits["rooms"], 2);
+        state.scroll.insert("rooms".into(), 2);
+        assert_eq!(
+            compose(&assets, &state, 200, 48)
+                .hits
+                .iter()
+                .find(|h| h.kind == "Cell")
+                .unwrap()
+                .name,
+            "room:2"
+        );
+    }
+    #[test]
+    fn displaybox_keeps_capital_ink_above_nominal_font_baseline() {
+        use super::super::controls::{node, set};
+        use ra2_formats::giff::{BitmapFont, Glyph};
+        let mut assets = LegacyAssets::default();
+        assets.fonts.insert(
+            "test".into(),
+            BitmapFont {
+                line_height: 8,
+                baseline: 2,
+                ascent: 5,
+                descent: 0,
+                space: 2,
+                width: 1,
+                height: 5,
+                rgba: vec![255; 20],
+                glyphs: [(
+                    'C',
+                    Glyph {
+                        uv: [0., 0., 1., 1.],
+                        advance: 2,
+                        left: 0,
+                        top: 5,
+                    },
+                )]
+                .into(),
+            },
+        );
+        let mut display = node("DisplayBox", "text", [0., 0., 8., 8.], vec![]);
+        set(&mut display, "Display", "<text font test>C</text>");
+        display.wrapped = Some(Box::new(node("Glyph", "glyph", [0.; 4], vec![])));
+        let state = State {
+            root: Some(std::sync::Arc::new(display)),
+            ..Default::default()
+        };
+        let frame = compose(&assets, &state, 8, 8);
+        assert_eq!(
+            frame
+                .pixels
+                .rgba
+                .chunks_exact(4)
+                .filter(|p| p[3] > 0)
+                .count(),
+            5
+        );
+    }
     #[test]
     fn scroller_hides_unneeded_bar_and_clamps_rows_and_thumb_to_last_page() {
         fn widget(kind: &str, fields: &[(&str, &str)], children: Vec<Widget>) -> Widget {

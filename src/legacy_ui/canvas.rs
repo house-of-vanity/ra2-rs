@@ -114,6 +114,31 @@ impl Pixels {
             }
         }
     }
+    /// Repeat at native texel size, preserving the original metal pattern frequency.
+    pub fn tiled(&mut self, source: &Pixels, rect: Rect, tint: [f32; 4], alpha: bool, clip: Rect) {
+        if source.width == 0 || source.height == 0 {
+            return;
+        }
+        let clip = rect.intersect(clip).intersect(self.bounds());
+        let mut y = rect.min.y;
+        while y < clip.max.y {
+            let mut x = rect.min.x;
+            while x < clip.max.x {
+                self.image(
+                    source,
+                    Rect::from_corners(
+                        Vec2::new(x, y),
+                        Vec2::new(x + source.width as f32, y + source.height as f32),
+                    ),
+                    tint,
+                    alpha,
+                    clip,
+                );
+                x += source.width as f32;
+            }
+            y += source.height as f32;
+        }
+    }
     pub fn text(
         &mut self,
         font: &BitmapFont,

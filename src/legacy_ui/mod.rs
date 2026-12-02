@@ -1,10 +1,14 @@
 //! Runtime for original GIB widgets, original images and original GIFF glyphs.
+pub(crate) mod appearance;
 pub mod assets;
 pub mod canvas;
+pub(crate) mod controls;
 pub(crate) mod floating;
 mod font;
 mod input;
+pub(crate) mod input_filter;
 pub mod layout;
+pub(crate) mod robot_picker;
 pub(crate) mod text_field;
 pub(crate) mod widgets;
 use crate::frontend::{MenuCamera, Navigation};
@@ -72,6 +76,7 @@ pub struct State {
     pub images: BTreeMap<String, String>,
     pub colors: BTreeMap<String, [f32; 4]>,
     pub choices: BTreeMap<String, Vec<String>>,
+    pub input_filters: BTreeMap<String, input_filter::GroupedCode>,
     pub popup: Option<String>,
     pub visibility: BTreeMap<String, bool>,
     pub control_drag: Option<(String, Vec2)>,
@@ -149,6 +154,9 @@ pub struct Output {
     pub origin: Vec2,
     pub size: UVec2,
     pub rendered: u64,
+    appearance_revision: u64,
+    overlay_revision: u64,
+    page: Option<crate::frontend::Page>,
     pub visible: bool,
     pub targets: BTreeMap<String, Handle<Image>>,
 }
@@ -238,6 +246,9 @@ fn setup(
         origin: Vec2::ZERO,
         size: UVec2::ZERO,
         rendered: u64::MAX,
+        appearance_revision: u64::MAX,
+        overlay_revision: u64::MAX,
+        page: None,
         visible: false,
         targets: BTreeMap::new(),
     });
@@ -252,6 +263,8 @@ fn paint(
     mut output: ResMut<Output>,
     mut images: ResMut<Assets<Image>>,
     mut nodes: Query<&mut Node>,
+    overlay: Res<crate::frontend::options::OptionsUi>,
+    pause: Res<crate::frontend::pause::PauseUi>,
 ) {
     let visible = nav.legacy_visible();
     if visible != output.visible {
@@ -279,7 +292,15 @@ fn paint(
         .min(window.height() / size.y as f32)
         .max(0.1);
     let origin = (Vec2::new(window.width(), window.height()) - size.as_vec2() * scale) * 0.5;
+    let modal = if nav.page == crate::frontend::Page::Pause {
+        &pause.0
+    } else {
+        &overlay.0
+    };
     if output.rendered == state.revision
+        && output.page == Some(nav.page)
+        && output.appearance_revision == assets.appearance_revision()
+        && output.overlay_revision == modal.revision
         && output.size == size
         && output.scale == scale
         && output.origin == origin
@@ -321,6 +342,23 @@ fn paint(
                 }
             }
         }
+    }
+    if matches!(
+        nav.page,
+        crate::frontend::Page::Settings | crate::frontend::Page::Pause
+    ) {
+        let dialog = layout::compose(&assets, modal, size.x as usize, size.y as usize);
+        frame.pixels.image(
+            &dialog.pixels,
+            frame.pixels.bounds(),
+            [1.; 4],
+            true,
+            frame.pixels.bounds(),
+        );
+        frame.hits = dialog.hits;
+        frame.fields = dialog.fields;
+        frame.scroll_limits = dialog.scroll_limits;
+        frame.regions.extend(dialog.regions);
     }
     if let Some(mut image) = images.get_mut(&output.image) {
         image.resize(Extent3d {
@@ -377,4 +415,7 @@ fn paint(
     output.origin = origin;
     output.size = size;
     output.rendered = state.revision;
+    output.appearance_revision = assets.appearance_revision();
+    output.overlay_revision = modal.revision;
+    output.page = Some(nav.page);
 }

@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 arena-core.workspace = true
 flate2.workspace = true
+serde.workspace = true

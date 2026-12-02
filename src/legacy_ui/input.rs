@@ -36,6 +36,8 @@ pub fn input(
     mut wheel: MessageReader<MouseWheel>,
     output: Res<Output>,
     mut state: ResMut<State>,
+    mut overlay: ResMut<crate::frontend::options::OptionsUi>,
+    mut pause: ResMut<crate::frontend::pause::PauseUi>,
     mut events: ResMut<Events>,
     mut drag: Local<Drag>,
     mut clipboard: ResMut<bevy::clipboard::Clipboard>,
@@ -43,7 +45,14 @@ pub fn input(
     let Ok((window_id, window)) = windows.single() else {
         return;
     };
-    if !nav.legacy_visible() || nav.page == Page::Settings || options.editor_smoke_test {
+    let state = if nav.page == Page::Pause {
+        &mut pause.0
+    } else if nav.page == Page::Settings {
+        &mut overlay.0
+    } else {
+        &mut *state
+    };
+    if !nav.legacy_visible() || options.editor_smoke_test {
         drag.last_activation = None;
         if drag.text_cursor {
             commands
@@ -72,7 +81,8 @@ pub fn input(
                 .rev()
                 .find(|h| h.rect.contains(p) && h.clip.contains(p))
         })
-        .cloned();
+        .cloned()
+        .filter(|h| !h.name.is_empty());
     let text_cursor = hit
         .as_ref()
         .is_some_and(|h| h.editable && output.fields.contains_key(&h.name));
@@ -331,7 +341,7 @@ pub fn input(
         }
     }
     edit_fields(
-        &mut state,
+        state,
         &output,
         &keys,
         &mut keyboard,
@@ -389,6 +399,7 @@ fn edit_fields(
     let before = text.clone();
     let new_focus = state.edit.field != name;
     state.edit.focus(&name, &text);
+    let before_head = state.edit.head;
     state.edit.scroll = field.scroll;
     let old_caret = state.edit.caret_visible;
     let max = output
@@ -527,6 +538,20 @@ fn edit_fields(
             }
             drag.paste = None;
         }
+    }
+    if text != before
+        && let Some(filter) = state.input_filters.get(&name)
+    {
+        let (value, head, anchor) = filter.format(
+            &before,
+            &text,
+            state.edit.head,
+            state.edit.anchor,
+            before_head,
+        );
+        text = value;
+        state.edit.head = head;
+        state.edit.anchor = anchor;
     }
     if handled {
         state.edit.wake(now);

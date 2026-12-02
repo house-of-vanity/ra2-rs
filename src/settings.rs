@@ -25,6 +25,8 @@ pub struct EngineSettings {
     pub msaa: u32,
     pub shadows: bool,
     pub diagnostics: bool,
+    /// Logical presentation pack; gameplay never depends on this value.
+    pub ui_appearance: String,
     // Linear gain in percent. Older RON files store whole percentages.
     pub music_volume: f32,
     pub game_volume: f32,
@@ -39,6 +41,7 @@ impl Default for EngineSettings {
             msaa: 4,
             shadows: true,
             diagnostics: true,
+            ui_appearance: "original".into(),
             music_volume: volume_gain_percent(30.),
             game_volume: volume_gain_percent(30.),
         }

@@ -486,20 +486,22 @@ fn run(world: &mut World, mut check: Local<Check>) {
             world.resource_mut::<Navigation>().page = Page::Pause;
         }
         20 => {
-            let mut nav = world.resource_mut::<Navigation>();
-            nav.back = Page::Pause;
-            nav.page = Page::Settings;
+            shot(world, "pause");
+            check.release = Some(click(world, "options button"));
         }
         21 => {
+            assert_eq!(world.resource::<Navigation>().page, Page::Settings);
+            shot(world, "pause-options");
             assert_eq!(
                 world.resource::<Session>().robots.len(),
                 2,
                 "Settings from pause discarded the match"
             );
             assert!(world.resource::<Time<Virtual>>().is_paused());
-            world.resource_mut::<Navigation>().page = Page::Pause;
+            check.release = Some(click(world, "cancel button"));
         }
         22 => {
+            assert_eq!(world.resource::<Navigation>().page, Page::Pause);
             world.resource_mut::<Navigation>().page = Page::Match;
             world.resource_mut::<Session>().phase = Phase::Playing;
             watch_hazard(world, &mut check, arena::Kind::Spikes);

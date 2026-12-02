@@ -1,7 +1,7 @@
 //! Original Multiplayer / IP Connect / Create / Prematch GIBs and native robot picker.
 use super::*;
 use crate::{
-    editor::panels::{patch, text},
+    legacy_ui::widgets::{patch, text},
     legacy_ui::{Cell, State, UiEvent, assets::LegacyAssets, widgets::*},
 };
 use arena_core::match_rules::Mode;
@@ -90,26 +90,16 @@ pub(super) fn input(
                     continue;
                 }
                 sounds.play("Sounds/button_click.wav");
-                if let Some(choice) = name.strip_prefix("choice:")
-                    && let Some((dropdown, index)) = choice.rsplit_once(':')
-                    && let Some(choice_value) = index
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|i| state.choices.get(dropdown).and_then(|v| v.get(i)))
-                        .cloned()
+                if let Some(choice) = crate::legacy_ui::widgets::dropdown(&mut state, &name, &owner)
                 {
-                    value(&mut net, &battle, &mut state, dropdown, &choice_value);
-                    state.popup = None;
-                    net.revision += 1;
-                    continue;
-                }
-                if state.choices.contains_key(&name) {
-                    state.popup = if state.popup.as_deref() == Some(&name) {
-                        None
-                    } else {
-                        Some(name)
-                    };
-                    state.revision += 1;
+                    if let crate::legacy_ui::widgets::Choice::Selected {
+                        field,
+                        value: choice_value,
+                    } = choice
+                    {
+                        value(&mut net, &battle, &mut state, &field, &choice_value);
+                        net.revision += 1;
+                    }
                     continue;
                 }
                 if net.error.is_some() {
@@ -130,6 +120,9 @@ pub(super) fn input(
                     match name.as_str() {
                         "cancel button" => net.ip_dialog = false,
                         "connect button" => {
+                            if net.join_iroh && net.join_input.parse::<JoinTarget>().is_err() {
+                                continue;
+                            }
                             let result = (|| {
                                 let m = net
                                     .manifest
@@ -516,99 +509,9 @@ pub(super) fn bind(
     state.rebuild();
     match net.screen {
         Screen::Browse => {
-            if let Some(mut root) = widget(&assets, "multiplayer/multiplayer.gib") {
-                if let Some(button) = action_button(
-                    &root,
-                    "IP connect button",
-                    "IROH button",
-                    "Join by code",
-                    0,
-                    0,
-                    128,
-                ) {
-                    if let Some(group) = find_mut(&mut root, "Gamespy grp") {
-                        group.children = vec![button];
-                    }
-                }
-                if let Some(lobby) = widget(&assets, "multiplayer/prematch.gib")
-                    && let Some(mut field) = lobby.find("screen name").cloned()
-                {
-                    field
-                        .fields
-                        .insert("Position".into(), vec!["582 0 78 0".into()]);
-                    field
-                        .fields
-                        .insert("Size".into(), vec!["160 0 22 0".into()]);
-                    field.fields.insert("ChildOrder".into(), vec!["100".into()]);
-                    let mut label = invite_text("Nickname", 510, 94, "fg_mcn14");
-                    label.fields.insert("ChildOrder".into(), vec!["100".into()]);
-                    root.children.push(label);
-                    root.children.push(Widget {
-                        kind: "Border".into(),
-                        wrapped: Some(Box::new(field)),
-                        children: vec![],
-                        fields: [
-                            ("Width".into(), vec!["1".into()]),
-                            ("Inner".into(), vec!["0.08 0.1 0.12 1".into()]),
-                            ("Outer".into(), vec!["0.5 0.6 0.65 1".into()]),
-                            ("ChildOrder".into(), vec!["100".into()]),
-                        ]
-                        .into(),
-                    });
-                }
-                state.values.insert("screen name".into(), net.name.clone());
-                text(&mut root, "Internet Label", "Iroh");
-                patch(&mut root, "server listbox", "Columns", "5");
-                state.root = Some(Arc::new(root));
+            if let Err(error) = super::browser::build(&net, &assets, &mut state, dots) {
+                warn!("Multiplayer browser: {error}");
             }
-            state.checked.insert("LAN radio but".into(), true);
-            state.interactive.insert("Internet Label".into());
-            state.cells.insert(
-                "heading grid".into(),
-                ["Game name", "Players", "Address", "Port", "Connection"]
-                    .iter()
-                    .map(|v| Cell {
-                        label: (*v).into(),
-                        ..default()
-                    })
-                    .collect(),
-            );
-            let mut rows: Vec<Cell> = net
-                .server_list
-                .iter()
-                .flat_map(|(addr, ad)| {
-                    let selected = net.selected_server == Some(*addr);
-                    [
-                        ad.name.clone(),
-                        format!("{}/{}", ad.occupied, ad.capacity),
-                        addr.ip().to_string(),
-                        addr.port().to_string(),
-                        "LAN".into(),
-                    ]
-                    .into_iter()
-                    .map(move |label| Cell {
-                        key: format!("server:{addr}"),
-                        label,
-                        selected,
-                        ..default()
-                    })
-                })
-                .collect();
-            let line = match &net.search {
-                SearchState::Searching { .. } => Some(format!("Searching{}", ".".repeat(dots))),
-                SearchState::Finished if rows.is_empty() => Some("No LAN games found".into()),
-                SearchState::Failed(_) => Some("Search unavailable".into()),
-                _ => None,
-            };
-            if let Some(label) = line {
-                rows.push(Cell { label, ..default() });
-            }
-            state.cells.insert("server listbox".into(), rows);
-            let status = match &net.search {
-                SearchState::Failed(reason) => format!("LAN search failed: {reason}"),
-                _ => net.status.clone(),
-            };
-            state.values.insert("status".into(), status);
         }
         Screen::Create => {
             state.root = assets
@@ -875,7 +778,18 @@ pub(super) fn bind(
         && let Some(mut dialog) = widget(&assets, "multiplayer/ip_connect.gib")
     {
         if net.join_iroh {
-            text(&mut dialog, "caption bar", "Join Iroh game");
+            text(&mut dialog, "caption bar", "Join by Room Code");
+            state.input_filters.insert(
+                "IP address".into(),
+                crate::legacy_ui::input_filter::GroupedCode {
+                    digits: 8,
+                    group: 4,
+                    hex_paste: 64,
+                },
+            );
+            if net.join_input.parse::<JoinTarget>().is_err() {
+                state.disabled.insert("connect button".into());
+            }
             fn join_labels(w: &mut Widget) {
                 if w.kind == "Text" {
                     let label = w.value("_Text").trim();
@@ -911,69 +825,43 @@ pub(super) fn bind(
         );
         state.dialogs.push(Arc::new(dialog));
     }
-    if net.picker
-        && let Some(mut dialog) = widget(&assets, "exhibition/selectbot_player.gib")
-    {
+    if net.picker {
+        use crate::legacy_ui::robot_picker::{Picker, Robot, Team};
         let teams = crate::content::robots::teams(&battle.library);
-        state.choices.insert(
-            "team dropdown".into(),
-            teams.iter().map(|(_, s)| s.clone()).collect(),
-        );
-        if let Some((e, label)) = teams.iter().find(|(e, _)| e.team_key == net.picker_team) {
-            state.values.insert("team dropdown".into(), label.clone());
-            state.values.insert("team motto".into(), e.motto.clone());
-            image(&mut dialog, "team logo img", &e.logo);
+        let teams: Vec<_> = teams
+            .iter()
+            .map(|(entry, label)| Team {
+                key: &entry.team_key,
+                label,
+                motto: &entry.motto,
+                logo: &entry.logo,
+            })
+            .collect();
+        let robots = battle
+            .library
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| Robot {
+                index,
+                team: &entry.team_key,
+                name: &entry.robot.name,
+                weight: entry.robot.weight_class,
+            });
+        let picker = Picker {
+            computer: net.picker_slot.is_some_and(|slot| net.computer_slot(slot)),
+            team: &net.picker_team,
+            selected: net.picker_bot,
+            weight: net.settings.weight.map(u32::from),
+        };
+        match picker.bind(&assets, &mut state, &teams, robots) {
+            Ok(dialog) => state.dialogs.push(Arc::new(dialog)),
+            Err(error) => warn!("Robot picker: {error}"),
         }
-        state.cells.insert(
-            "robots grid".into(),
-            battle
-                .library
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| {
-                    e.team_key == net.picker_team
-                        && net
-                            .settings
-                            .weight
-                            .is_none_or(|w| e.robot.weight_class == w as u32)
-                })
-                .filter_map(|(i, e)| {
-                    let mut cell = widget(&assets, "exhibition/choosebot_cell.gib")?;
-                    image(&mut cell, "bot preview", &format!("exhibition/bot-{i}.tga"));
-                    image(
-                        &mut cell,
-                        "weight icon",
-                        match e.robot.weight_class {
-                            0 => "exhibition/light_icon.bmp",
-                            1 => "exhibition/medium_icon.bmp",
-                            _ => "exhibition/heavy_icon.bmp",
-                        },
-                    );
-                    Some(Cell {
-                        key: format!("robot:{i}"),
-                        selected: net.picker_bot == Some(i),
-                        template: Some(Arc::new(cell)),
-                        ..default()
-                    })
-                })
-                .collect(),
-        );
-        text(
-            &mut dialog,
-            "robot name",
-            net.picker_bot
-                .and_then(|i| battle.library.get(i))
-                .map_or("", |e| e.robot.name.as_str()),
-        );
-        if net.picker_bot.is_none() {
-            state.disabled.insert("ok button".into());
-        }
-        state.dialogs.push(Arc::new(dialog));
     }
     if net.help {
         let instructions = match net.screen {
             Screen::Browse => {
-                "Use Refresh List to find LAN games, IP Address for a direct connection, or Join by code to enter an eight-digit room code or EndpointID."
+                "Enter your player name. Refresh finds local matches; select one and choose Join Selected. Use Connect by IP for a direct connection, Join by Code for an Internet invite, or Create Match to host."
             }
             Screen::Create => {
                 "Choose Iroh native networking to get a room code. Start Game opens the lobby. Share the eight digits or click EndpointID to copy the full host ID."
@@ -1001,20 +889,6 @@ pub(super) fn bind(
         visible(&mut dialog, "ok button", true);
         state.dialogs.push(Arc::new(dialog));
     }
-}
-
-fn find_mut<'a>(w: &'a mut Widget, name: &str) -> Option<&'a mut Widget> {
-    if w.name() == name {
-        return Some(w);
-    }
-    w.wrapped
-        .as_deref_mut()
-        .and_then(|inner| find_mut(inner, name))
-        .or_else(|| {
-            w.children
-                .iter_mut()
-                .find_map(|child| find_mut(child, name))
-        })
 }
 
 fn find_parent_of<'a>(w: &'a mut Widget, name: &str) -> Option<&'a mut Widget> {
@@ -1176,7 +1050,7 @@ fn invite_controls(panel: &mut Widget, assets: &LegacyAssets, net: &Multiplayer,
     let code = invite.code.to_string();
     panel.children.push(invite_text(&code, x, y + 22, "fg_d18"));
     if net.host && matches!(net.screen, Screen::Create | Screen::Lobby) {
-        let width = assets.fonts.get("fg_d18").map_or(92., |f| f.measure(&code));
+        let width = assets.font("fg_d18").map_or(92., |f| f.measure(&code));
         panel
             .children
             .push(refresh_button(x + width.ceil() as u16 + 2, y + 4));

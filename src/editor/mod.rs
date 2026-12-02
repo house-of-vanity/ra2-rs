@@ -1,4 +1,5 @@
 //! Robot workshop: source GUI, neutral editable document and native file adapter.
+mod accent;
 pub(crate) mod catalog;
 pub(crate) mod controls;
 mod fit_map;
@@ -110,6 +111,8 @@ pub struct Editor {
     pub(super) minimap_folded: bool,
     pub(super) show_fit_areas: bool,
     pub(crate) suggestions: Option<fit_map::suggest::Session>,
+    /// Ctrl+A already committed this move; the blue preview is only editing focus.
+    pub(crate) auto_position_focus: bool,
     pub(crate) fit_contacts: Vec<placement::FitContact>,
     pub(crate) fit_reason: Option<String>,
     pub ghost_pick: Option<viewport::Pick>,
@@ -178,6 +181,7 @@ impl Default for Editor {
             minimap_folded: false,
             show_fit_areas: false,
             suggestions: None,
+            auto_position_focus: false,
             fit_contacts: vec![],
             fit_reason: None,
             ghost_pick: None,

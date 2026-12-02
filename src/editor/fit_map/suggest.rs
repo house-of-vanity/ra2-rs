@@ -553,9 +553,16 @@ pub(in crate::editor) fn update(editor: &mut Editor, catalog: &Catalog, view: &V
         let previous = (editor.attach_offset, editor.attach_angle);
         editor.attach_offset = choice.offset;
         editor.attach_angle = choice.angle;
-        if placement::checked_candidate(editor, catalog, &choice.pick, view).is_ok() {
+        if let Ok((component, _)) =
+            placement::checked_candidate(editor, catalog, &choice.pick, view)
+        {
             editor.ghost_pick = Some(choice.pick.clone());
             placement::update_preview(editor, catalog, view);
+            if let Err(message) = controls::commit_auto_placement(editor, component) {
+                editor.dialog = Some(crate::editor::Dialog::Message(message));
+                return;
+            }
+            session.revision = editor.document.revision;
             session.shown = true;
             session.advance = false;
             break;

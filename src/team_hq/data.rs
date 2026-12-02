@@ -264,7 +264,7 @@ pub fn bind(
                         ("points", points.to_string()),
                         ("rank", (rank + 1).to_string()),
                     ] {
-                        editor::panels::text(&mut cell, name, &value);
+                        legacy_ui::widgets::text(&mut cell, name, &value);
                     }
                     patch_image(&mut cell, "league team logo", &team.logo());
                     Some(Cell {

@@ -97,13 +97,32 @@ pub(super) fn highlight_selection(
             if part.highlighted.is_none()
                 && let Some(mut tint) = materials.get(&part.original).cloned()
             {
-                tint.emissive += LinearRgba::rgb(0.055, 0.15, 0.17);
+                let c = super::accent::color(&editor);
+                tint.emissive += LinearRgba::rgb(
+                    c[0] as f32 / 255. * 0.07,
+                    c[1] as f32 / 255. * 0.07,
+                    c[2] as f32 / 255. * 0.07,
+                );
                 part.highlighted = Some(materials.add(tint));
             }
             if let Some(tint) = &part.highlighted
                 && material.0 != *tint
             {
                 material.0 = tint.clone();
+            }
+            let original = materials.get(&part.original).map(|m| m.emissive);
+            if let Some(tint) = part.highlighted.as_ref().and_then(|h| materials.get_mut(h)) {
+                let c = super::accent::color(&editor);
+                let emission = original.unwrap_or_default()
+                    + LinearRgba::rgb(
+                        c[0] as f32 / 255. * 0.07,
+                        c[1] as f32 / 255. * 0.07,
+                        c[2] as f32 / 255. * 0.07,
+                    );
+                if tint.emissive != emission {
+                    let mut tint = tint;
+                    tint.emissive = emission;
+                }
             }
         } else if material.0 != part.original {
             material.0 = part.original.clone();
@@ -511,14 +530,20 @@ pub fn update(
         view.ghost_socket = editor.selected_socket;
         view.ghost_moving = editor.moving;
     }
-    let pulsing = editor.suggestions.as_ref().is_some_and(|s| s.shown);
-    if pulsing || view.ghost_pulsing {
-        let glow = if pulsing {
-            let wave = 0.5 - 0.5 * (time.elapsed_secs() * std::f32::consts::TAU / 2.2).cos();
-            LinearRgba::rgb(0.035, 0.12 + 0.34 * wave, 0.10 + 0.25 * wave)
+    let pulsing =
+        !editor.auto_position_focus && editor.suggestions.as_ref().is_some_and(|s| s.shown);
+    {
+        let c = super::accent::color(&editor);
+        let strength = if pulsing {
+            0.06 + 0.01 * (time.elapsed_secs() * 2.).sin()
         } else {
-            LinearRgba::rgb(0.018, 0.035, 0.03)
+            0.06
         };
+        let glow = LinearRgba::rgb(
+            c[0] as f32 / 255. * strength,
+            c[1] as f32 / 255. * strength,
+            c[2] as f32 / 255. * strength,
+        );
         for handle in &view.ghost_materials {
             if let Some(mut mat) = materials.get_mut(handle) {
                 mat.emissive = glow;

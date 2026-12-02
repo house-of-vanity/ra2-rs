@@ -188,6 +188,9 @@ impl Drawing {
     /// Merge projected triangle spans before finding their outline. This keeps holes
     /// and recesses in the shadow while removing the model's internal triangle edges.
     pub fn footprint(&mut self, triangles: &[[Vec2; 3]]) {
+        self.silhouette(triangles, [119, 215, 200, 255], 34.);
+    }
+    pub fn silhouette(&mut self, triangles: &[[Vec2; 3]], tint: Ink, fill: f32) {
         let (lo, hi) = triangles.iter().flatten().fold(
             (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
             |(lo, hi), &p| (lo.min(p), hi.max(p)),
@@ -252,12 +255,25 @@ impl Drawing {
                 let edge = (sample(u + r, v) - sample(u - r, v))
                     .hypot(sample(u, v + r) - sample(u, v - r))
                     .min(1.);
-                let alpha = 34. * mask[y * w + x] + 160. * edge;
+                if fill == 0. {
+                    let outer = (1.25 * self.scale).max(1.2);
+                    let dark = (sample(u + outer, v) - sample(u - outer, v))
+                        .hypot(sample(u, v + outer) - sample(u, v - outer))
+                        .min(1.);
+                    if dark > 0.01 {
+                        self.pixels.pixel(
+                            min.x as i32 + x as i32,
+                            min.y as i32 + y as i32,
+                            [23, 29, 31, (dark * 220.) as u8],
+                        );
+                    }
+                }
+                let alpha = fill * mask[y * w + x] + if fill==0. {220.} else {160.} * edge;
                 if alpha >= 1. {
                     self.pixels.pixel(
                         min.x as i32 + x as i32,
                         min.y as i32 + y as i32,
-                        [119, 215, 200, alpha as u8],
+                        [tint[0], tint[1], tint[2], alpha.min(255.) as u8],
                     );
                 }
             }

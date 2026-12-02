@@ -1,5 +1,6 @@
 //! Bind an editable document to the original widget trees.
 use super::{Dialog, Editor, Mode, catalog::Catalog, controls};
+pub(crate) use crate::legacy_ui::widgets::{patch, text};
 use crate::legacy_ui::{
     Cell, State,
     assets::{LegacyAssets, decode_image},
@@ -46,18 +47,6 @@ pub const EFFECT_FILES: [&str; 6] = [
     "decals",
     "supershine",
 ];
-pub fn patch(w: &mut Widget, name: &str, key: &str, value: &str) {
-    if w.name() == name {
-        w.fields.insert(key.into(), vec![value.into()]);
-    }
-    if let Some(inner) = &mut w.wrapped {
-        patch(inner, name, key, value);
-    }
-    for child in &mut w.children {
-        patch(child, name, key, value);
-    }
-}
-
 fn rename_exact(w: &mut Widget, from: &str, to: &str) {
     if w.name() == from {
         w.fields.insert("Name".into(), vec![to.into()]);
@@ -70,30 +59,6 @@ fn rename_exact(w: &mut Widget, from: &str, to: &str) {
     }
 }
 
-pub(crate) fn text(w: &mut Widget, name: &str, value: &str) {
-    if w.name() == name {
-        let value = value.to_string();
-        fn descend(w: &mut Widget, value: &str) {
-            if w.kind == "Text" {
-                w.fields.insert("_Text".into(), vec![value.into()]);
-            }
-            if let Some(i) = &mut w.wrapped {
-                descend(i, value);
-            }
-            for c in &mut w.children {
-                descend(c, value);
-            }
-        }
-        descend(w, &value);
-        return;
-    }
-    if let Some(i) = &mut w.wrapped {
-        text(i, name, value);
-    }
-    for c in &mut w.children {
-        text(c, name, value);
-    }
-}
 pub fn key_name(code: i32) -> String {
     match code {
         17 => "W".into(),

@@ -16,7 +16,7 @@ pub(super) fn extend(font: &mut BitmapFont, fallback: &FontRef<'_>) {
     let (mut x, mut y, mut row_height) = (0usize, old_height, 0usize);
     let mut extra = Vec::new();
     for (id, ch) in fallback.codepoint_ids() {
-        if ch.is_ascii() || ch.is_control() || font.glyphs.contains_key(&ch) {
+        if ch.is_control() || font.glyphs.contains_key(&ch) {
             continue;
         }
         let mut glyph = Glyph {
@@ -68,4 +68,59 @@ pub(super) fn extend(font: &mut BitmapFont, fallback: &FontRef<'_>) {
         glyph.uv[3] /= font.height as f32;
         font.glyphs.insert(ch, glyph);
     }
+}
+
+/// Rasterize a replacement TTF/OTF into the same renderer's font contract.
+/// Layout, caret movement, wrapping and drawing all consume these exact metrics.
+pub(super) fn rasterize(bytes: &[u8], original: &BitmapFont) -> Result<BitmapFont, String> {
+    let source = FontRef::try_from_slice(bytes).map_err(|e| e.to_string())?;
+    let mut font = BitmapFont {
+        line_height: original.line_height,
+        baseline: original.baseline,
+        ascent: original.ascent,
+        descent: original.descent,
+        space: original.space,
+        width: 512,
+        height: 1,
+        rgba: vec![0; 512 * 4],
+        glyphs: Default::default(),
+    };
+    extend(&mut font, &source);
+    Ok(font)
+}
+
+/// Content-addressed conversion cache; original assets never enter the executable.
+/// A missing, stale or damaged cache is regenerated from the installed game.
+pub(super) fn cached(
+    root: &std::path::Path,
+    bytes: &[u8],
+    fallback: &FontRef<'_>,
+) -> Result<BitmapFont, String> {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"ra2-ui-font-cache-v1");
+    hash.update(bytes);
+    hash.update(include_bytes!("../../assets/fonts/Ubuntu-Light.ttf"));
+    let directory = root.join(".ra2-rs/cache/fonts");
+    let path = directory.join(format!("{}.bin", hash.finalize().to_hex()));
+    if let Ok(data) = std::fs::read(&path)
+        && data.len() > 32
+        && blake3::hash(&data[32..]).as_bytes() == &data[..32]
+        && let Ok(font) = postcard::from_bytes::<BitmapFont>(&data[32..])
+    {
+        return Ok(font);
+    }
+    let mut font = ra2_formats::giff::decode(bytes)?;
+    extend(&mut font, fallback);
+    let mut buffer = vec![0; font.rgba.len() + font.glyphs.len() * 64 + 1024];
+    if let Ok(encoded) = postcard::to_slice(&font, &mut buffer) {
+        let mut data = blake3::hash(encoded).as_bytes().to_vec();
+        data.extend_from_slice(encoded);
+        if std::fs::create_dir_all(&directory).is_ok() {
+            let temporary = path.with_extension("tmp");
+            if std::fs::write(&temporary, data).is_ok() {
+                let _ = std::fs::rename(temporary, path);
+            }
+        }
+    }
+    Ok(font)
 }

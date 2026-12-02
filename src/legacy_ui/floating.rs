@@ -57,7 +57,11 @@ pub(super) fn paint(
     let Ok(window) = windows.single() else {
         return;
     };
-    let count = if nav.legacy_visible() {
+    let count = if nav.legacy_visible()
+        && !matches!(
+            nav.page,
+            crate::frontend::Page::Settings | crate::frontend::Page::Pause
+        ) {
         state.floating_text.len().min(128)
     } else {
         0

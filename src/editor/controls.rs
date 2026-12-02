@@ -112,6 +112,7 @@ fn select_component(editor: &mut Editor, catalog: &Catalog, key: &str, preserve_
     editor.preview_burst_end = false;
     editor.pending = None;
     editor.moving = None;
+    editor.auto_position_focus = false;
     editor.ghost_pick = None;
     editor.ghost_pose = None;
     editor.ghost_model = None;
@@ -226,6 +227,7 @@ pub fn save(editor: &mut Editor, path: &Path) -> Result<(), String> {
     std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(temp, path).map_err(|e| e.to_string())?;
     editor.source = Some(path.into());
+    editor.auto_position_focus = false;
     editor.document.dirty = false;
     info!("Native BOT saved: {}", path.display());
     Ok(())
@@ -285,6 +287,7 @@ pub fn load(editor: &mut Editor, path: &Path) -> Result<(), String> {
     editor.document.load(robot);
     editor.catalog_selection = false;
     editor.source = Some(path.into());
+    editor.auto_position_focus = false;
     editor.selected = None;
     editor.preview_burst_end = false;
     editor.pending = None;
@@ -327,10 +330,12 @@ fn commit_placement(editor: &mut Editor, component: RobotComponent) -> Result<()
     editor.suggestions = None;
     editor.pending = None;
     editor.moving = None;
+    editor.auto_position_focus = false;
     editor.ui_revision += 1;
     Ok(())
 }
 pub(super) fn begin_move(editor: &mut Editor, catalog: &Catalog) -> Result<(), String> {
+    editor.auto_position_focus = false;
     editor.minimap_folded = false;
     let index = editor
         .selected
@@ -389,6 +394,7 @@ pub(super) fn begin_move(editor: &mut Editor, catalog: &Catalog) -> Result<(), S
     Ok(())
 }
 pub(super) fn cancel_move(editor: &mut Editor) {
+    editor.auto_position_focus = false;
     editor.catalog_selection = false;
     editor.suggestions = None;
     editor.moving = None;
@@ -401,6 +407,24 @@ pub(super) fn cancel_move(editor: &mut Editor) {
     editor.fit_reason = None;
     editor.ghost_valid = false;
     editor.ui_revision += 1;
+}
+/// Commit each Ctrl+A choice immediately, keeping ordinary move focus on the
+/// committed component. Search caching is presentation state, not an undo buffer.
+pub(super) fn commit_auto_placement(
+    editor: &mut Editor,
+    component: RobotComponent,
+) -> Result<(), String> {
+    let pending = editor.pending.clone();
+    commit_placement(editor, component)?;
+    editor.pending = pending;
+    editor.moving = editor.selected;
+    editor.auto_position_focus = true;
+    Ok(())
+}
+/// Dropping auto-position focus never rolls back the committed document.
+fn finish_auto_placement(editor: &mut Editor) {
+    cancel_move(editor);
+    editor.selected = None;
 }
 fn armor(editor: &mut Editor, assets: &LegacyAssets, id: u32) -> Result<(), String> {
     let definition = assets
@@ -609,7 +633,11 @@ fn activate(
                 | super::guides::help::TOGGLE
                 | super::guides::help::BODY
         ) {
-            cancel_move(editor);
+            if editor.auto_position_focus {
+                finish_auto_placement(editor);
+            } else {
+                cancel_move(editor);
+            }
         }
     }
     if let Some(choice) = name.strip_prefix("choice:")
@@ -1308,12 +1336,25 @@ pub(super) fn input(
     settings: Res<EngineSettings>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window>,
+    mut last_window_focus: Local<Option<bool>>,
     mut sounds: ResMut<crate::ui_sound::Sounds>,
 ) {
+    let lost_window_focus = windows.single().ok().is_some_and(|window| {
+        let lost = *last_window_focus == Some(true) && !window.focused;
+        *last_window_focus = Some(window.focused);
+        lost
+    });
     if nav.page != Page::Workshop {
+        if editor.auto_position_focus {
+            finish_auto_placement(&mut editor);
+        }
         return;
     }
-    if editor.moving.is_some()
+    if lost_window_focus && editor.auto_position_focus {
+        finish_auto_placement(&mut editor);
+    }
+    if (editor.moving.is_some() || editor.auto_position_focus)
         && mouse.just_pressed(MouseButton::Left)
         && !matches!(
             ui.hover.as_str(),
@@ -1326,7 +1367,11 @@ pub(super) fn input(
                 | super::guides::help::BODY
         )
     {
-        cancel_move(&mut editor);
+        if editor.auto_position_focus {
+            finish_auto_placement(&mut editor);
+        } else {
+            cancel_move(&mut editor);
+        }
     }
     if let Some(index) = editor.capture_key {
         for key in keys.get_just_pressed() {
@@ -1360,6 +1405,9 @@ pub(super) fn input(
             }
         }
         if ctrl && keys.just_pressed(KeyCode::KeyZ) {
+            if editor.auto_position_focus {
+                finish_auto_placement(&mut editor);
+            }
             editor.document.undo();
             editor.outline = editor.document.robot.chassis.bottom.clone();
             editor.top = editor.document.robot.chassis.top.clone();
@@ -1367,6 +1415,9 @@ pub(super) fn input(
             editor.closed = editor.outline.len() >= 3 && editor.mode != Mode::Base;
         }
         if ctrl && keys.just_pressed(KeyCode::KeyY) {
+            if editor.auto_position_focus {
+                finish_auto_placement(&mut editor);
+            }
             editor.document.redo();
             editor.outline = editor.document.robot.chassis.bottom.clone();
             editor.top = editor.document.robot.chassis.top.clone();
@@ -1403,7 +1454,11 @@ pub(super) fn input(
                 return;
             }
             if editor.moving.is_some() || editor.suggestions.is_some() {
-                cancel_move(&mut editor);
+                if editor.auto_position_focus {
+                    finish_auto_placement(&mut editor);
+                } else {
+                    cancel_move(&mut editor);
+                }
             }
             if editor.mode == Mode::Test && editor.dialog.is_none() {
                 editor.mode = Mode::Components;
@@ -1454,6 +1509,14 @@ pub(super) fn input(
     }
     super::fit_map::suggest::update(&mut editor, &catalog, &view);
     for event in std::mem::take(&mut events.0) {
+        // A shown proposal is an ordinary movable preview. Grabbing it exits
+        // suggestion browsing without cancelling or committing the current pose.
+        if matches!(&event,UiEvent::Press{name,button:MouseButton::Left,..} if name=="3d component placeholder")
+            && editor.suggestions.as_ref().is_some_and(|s| s.shown)
+        {
+            editor.suggestions = None;
+            editor.ui_revision += 1;
+        }
         let click = matches!(&event, UiEvent::Activate { .. });
         let old_parts = editor.document.robot.components.len();
         let old_points = editor.outline.len();
@@ -1838,6 +1901,69 @@ pub fn samples(
 #[cfg(test)]
 mod slot_tests {
     use super::*;
+
+    #[test]
+    fn auto_position_commits_immediately_and_escape_only_drops_focus() {
+        let mut editor = Editor::default();
+        let mut part = editor.document.robot.components[0].clone();
+        part.parent = Some(0);
+        editor.document.robot.components.push(part.clone());
+        let original = editor.document.robot.components[1].mounting.position;
+        editor.pending = Some("test component".into());
+        editor.moving = Some(1);
+        part.mounting.position = Vec3::new(0.1, 0., 0.2);
+        commit_auto_placement(&mut editor, part.clone()).unwrap();
+        assert_eq!(
+            editor.document.robot.components[1].mounting.position,
+            part.mounting.position
+        );
+        assert!(editor.document.dirty && editor.auto_position_focus);
+        assert_eq!(super::super::accent::color(&editor), [115, 188, 239, 255]);
+        assert_eq!(editor.moving, Some(1));
+        let revision = editor.document.revision;
+        finish_auto_placement(&mut editor);
+        assert_eq!(
+            editor.document.revision, revision,
+            "Focus loss must not create another undo entry"
+        );
+        assert_eq!(
+            editor.document.robot.components[1].mounting.position,
+            part.mounting.position
+        );
+        assert!(editor.pending.is_none() && editor.selected.is_none());
+        editor.document.undo();
+        assert_eq!(
+            editor.document.robot.components[1].mounting.position,
+            original
+        );
+    }
+
+    #[test]
+    fn repeated_auto_positions_are_separate_undoable_moves_and_new_parts_stay_installed() {
+        let mut editor = Editor::default();
+        let mut part = editor.document.robot.components[0].clone();
+        part.parent = Some(0);
+        part.mounting.position = Vec3::new(0.1, 0., 0.1);
+        editor.pending = Some("test component".into());
+        commit_auto_placement(&mut editor, part.clone()).unwrap();
+        let index = editor.selected.unwrap();
+        assert_eq!(editor.document.robot.components.len(), 2);
+        part.mounting.position.x = 0.3;
+        commit_auto_placement(&mut editor, part).unwrap();
+        assert_eq!(
+            editor.document.robot.components.len(),
+            2,
+            "Ctrl+A must move the same component"
+        );
+        finish_auto_placement(&mut editor);
+        editor.document.undo();
+        assert_eq!(
+            editor.document.robot.components[index].mounting.position.x,
+            0.1
+        );
+        editor.document.undo();
+        assert_eq!(editor.document.robot.components.len(), 1);
+    }
 
     #[test]
     fn new_controls_fill_empty_cells_without_replacing_the_focused_control() {

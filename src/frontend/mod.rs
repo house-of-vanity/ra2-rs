@@ -2,6 +2,9 @@
 mod art;
 mod music;
 pub(crate) use music::WorkshopMusic;
+pub(crate) mod options;
+pub(crate) mod pause;
+mod shell;
 mod ui;
 mod volume;
 pub(crate) use volume::AudioLevels;
@@ -34,6 +37,9 @@ pub struct Navigation {
 }
 impl Navigation {
     pub fn legacy_visible(&self) -> bool {
+        if self.page == Page::Settings {
+            return true;
+        }
         let page = if self.page == Page::Settings {
             self.back
         } else {
@@ -41,7 +47,9 @@ impl Navigation {
         };
         matches!(
             page,
-            Page::Workshop
+            Page::Main
+                | Page::Pause
+                | Page::Workshop
                 | Page::TeamSelect
                 | Page::TeamHQ
                 | Page::Multiplayer
@@ -94,8 +102,45 @@ impl Plugin for FrontendPlugin {
         })
         .insert_resource(AudioLevels::from(&settings))
         .insert_resource(Draft(settings))
-        .add_observer(volume::change)
-        .add_observer(ui::activate)
+        .init_resource::<options::OptionsUi>()
+        .init_resource::<options::Tab>()
+        .init_resource::<pause::PauseUi>()
+        .add_systems(
+            Update,
+            pause::input
+                .after(crate::legacy_ui::Input)
+                .before(crate::editor::Edit),
+        )
+        .add_systems(
+            Update,
+            pause::sync
+                .after(crate::editor::Edit)
+                .before(crate::legacy_ui::Paint),
+        )
+        .add_systems(
+            Update,
+            options::input
+                .after(crate::legacy_ui::Input)
+                .before(crate::editor::Edit),
+        )
+        .add_systems(
+            Update,
+            options::sync
+                .after(crate::editor::Edit)
+                .before(crate::legacy_ui::Paint),
+        )
+        .add_systems(
+            Update,
+            shell::input
+                .after(crate::legacy_ui::Input)
+                .before(crate::editor::Edit),
+        )
+        .add_systems(
+            Update,
+            shell::sync
+                .after(crate::editor::Edit)
+                .before(crate::legacy_ui::Paint),
+        )
         .add_systems(
             Startup,
             (art::load, ui::setup, music::setup)
@@ -103,18 +148,10 @@ impl Plugin for FrontendPlugin {
                 .in_set(FrontendSetup),
         )
         .add_systems(PreUpdate, (keyboard, synchronize, volume::preview).chain())
-        .add_systems(Update, volume::sync)
         .add_systems(
             Update,
-            (
-                ui::interact,
-                settings::apply,
-                music::synchronize,
-                ui::refresh,
-            )
-                .chain(),
-        )
-        .add_systems(Update, ui::resize);
+            (settings::apply, music::synchronize, ui::refresh).chain(),
+        );
     }
 }
 

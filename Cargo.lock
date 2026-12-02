@@ -6013,11 +6013,12 @@ version = "0.1.0"
 dependencies = [
  "arena-core",
  "flate2",
+ "serde",
 ]
 
 [[package]]
 name = "ra2-rs"
-version = "0.1.0-rc2"
+version = "0.1.0-rc3"
 dependencies = [
  "ab_glyph",
  "arena-core",

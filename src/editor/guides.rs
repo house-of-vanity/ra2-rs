@@ -320,8 +320,9 @@ fn draw(
             }
         }
         d.footprint(&triangles);
-        draw_contacts(d, editor, view);
     }
+    draw_selection(d, editor, view);
+    draw_contacts(d, editor, view);
     d.plate(panel.min, panel.max);
     draw_links(d, editor, hover, panel.max.x);
     if panel == MAP_TOOLBAR {
@@ -367,11 +368,7 @@ fn draw(
         0.45,
         [101, 122, 127, 128],
     );
-    let hits = if map_visible {
-        &[][..]
-    } else {
-        editor.fit_contacts.as_slice()
-    };
+    let hits = editor.fit_contacts.as_slice();
     let top_frame = layout.frame(TOP_VIEW, &shell, right, true);
     if map_visible {
         minimap::clearance(d, top_frame, &shell[..n], right, slice);
@@ -448,6 +445,37 @@ fn draw_mounts(d: &mut Drawing, editor: &Editor, view: &View) {
     }
 }
 
+fn draw_selection(d: &mut Drawing, editor: &Editor, view: &View) {
+    let selected = if let Some((ghost, pose)) = editor
+        .ghost_model
+        .as_ref()
+        .zip(editor.ghost_pose)
+        .filter(|_| editor.pending.is_some())
+    {
+        Some((ghost.model.as_ref(), pose))
+    } else {
+        editor.selected.filter(|i| *i > 0).and_then(|i| {
+            let part = view.assembly.as_ref()?.parts.get(i)?;
+            Some((view.models.get(&part.model)?.as_ref(), part.transform))
+        })
+    };
+    let Some((model, pose)) = selected else {
+        return;
+    };
+    let mut triangles = Vec::new();
+    for object in model.objects.iter().filter(|o| o.visible) {
+        let points: Vec<_> = object
+            .positions()
+            .map(|p| project(view, pose.transform_point3(p)).map(|p| p * 360.))
+            .collect();
+        for face in &object.faces {
+            if let [Some(a), Some(b), Some(c)] = face.vertices.map(|i| points[i]) {
+                triangles.push([a, b, c]);
+            }
+        }
+    }
+    d.silhouette(&triangles, super::accent::color(editor), 0.);
+}
 fn draw_contacts(d: &mut Drawing, editor: &Editor, view: &View) {
     // Double stroke preserves the cut line against both glossy metal and the black viewport.
     for hit in &editor.fit_contacts {
@@ -608,6 +636,8 @@ pub(super) struct Frame {
     underside: bool,
     size: usize,
     selected: Variant,
+    selected_index: Option<usize>,
+    accent: [u8; 4],
     moving: Option<usize>,
     mount: Option<(usize, u32)>,
     glyphs: Vec<(usize, Option<u32>, Vec2, Vec2)>,
@@ -672,7 +702,10 @@ pub(super) fn update(
     let selected = Variant::new(key, class, settings);
     let frame = Frame {
         pose,
-        camera: if editor.minimap_follows_camera || (editor.pending.is_some() && !map.inspecting) {
+        camera: if editor.minimap_follows_camera
+            || editor.pending.is_some()
+            || editor.selected.is_some()
+        {
             view.pose.to_matrix()
         } else {
             Mat4::IDENTITY
@@ -682,6 +715,8 @@ pub(super) fn update(
             .as_ref()
             .map_or_else(String::new, |m| m.key.clone()),
         selected,
+        selected_index: editor.selected,
+        accent: super::accent::color(&editor),
         moving: editor.moving,
         mount: editor
             .ghost_pick

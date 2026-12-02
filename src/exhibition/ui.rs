@@ -1,6 +1,6 @@
 //! Bind original Exhibition/selection/HUD/result GIBs without rebuilding their art.
 use crate::battle::*;
-use crate::editor::panels::text;
+use crate::legacy_ui::widgets::text;
 use crate::legacy_ui::widgets::{image, rename, visible, widget};
 use crate::legacy_ui::{Cell, State, UiEvent, assets::LegacyAssets};
 use crate::{
@@ -65,31 +65,12 @@ pub(crate) fn input(
         match event {
             UiEvent::Activate { name, owner, .. } => {
                 sounds.play("Sounds/button_click.wav");
-                if let Some(choice) = name.strip_prefix("choice:")
-                    && let Some((dropdown, index)) = choice.rsplit_once(':')
-                    && let Some(value) = index
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|i| state.choices.get(dropdown).and_then(|c| c.get(i)))
-                        .cloned()
+                if let Some(choice) = crate::legacy_ui::widgets::dropdown(&mut state, &name, &owner)
                 {
-                    set_value(&mut s, &mut state, dropdown, &value);
-                    state.popup = None;
-                    s.revision += 1;
-                    continue;
-                }
-                let dropdown = if name == "Down Button" {
-                    owner.as_str()
-                } else {
-                    name.as_str()
-                };
-                if state.choices.contains_key(dropdown) {
-                    state.popup = if state.popup.as_deref() == Some(dropdown) {
-                        None
-                    } else {
-                        Some(dropdown.into())
-                    };
-                    state.revision += 1;
+                    if let crate::legacy_ui::widgets::Choice::Selected { field, value } = choice {
+                        set_value(&mut s, &mut state, &field, &value);
+                        s.revision += 1;
+                    }
                     continue;
                 }
                 state.popup = None;
@@ -312,64 +293,34 @@ pub(crate) fn bind(
         if !s.ready() {
             state.disabled.insert("start game button".into());
         }
-        if let Some(slot) = s.picker
-            && let Some(mut dialog) = widget(
-                &assets,
-                if slot == 0 {
-                    "exhibition/selectbot_player.gib"
-                } else {
-                    "exhibition/selectbot_computer.gib"
-                },
-            )
-        {
+        if let Some(slot) = s.picker {
+            use crate::legacy_ui::robot_picker::{Picker, Robot, Team};
             let teams = crate::content::robots::teams(&s.library);
-            state.choices.insert(
-                "team dropdown".into(),
-                teams.iter().map(|(_, label)| label.clone()).collect(),
-            );
-            if let Some((entry, label)) = teams.iter().find(|(e, _)| e.team_key == s.picker_team) {
-                state.values.insert("team dropdown".into(), label.clone());
-                state
-                    .values
-                    .insert("team motto".into(), entry.motto.clone());
-                image(&mut dialog, "team logo img", &entry.logo);
+            let teams: Vec<_> = teams
+                .iter()
+                .map(|(entry, label)| Team {
+                    key: &entry.team_key,
+                    label,
+                    motto: &entry.motto,
+                    logo: &entry.logo,
+                })
+                .collect();
+            let robots = s.library.iter().enumerate().map(|(index, entry)| Robot {
+                index,
+                team: &entry.team_key,
+                name: &entry.robot.name,
+                weight: entry.robot.weight_class,
+            });
+            let picker = Picker {
+                computer: slot != 0,
+                team: &s.picker_team,
+                selected: s.picker_bot,
+                weight: s.weight,
+            };
+            match picker.bind(&assets, &mut state, &teams, robots) {
+                Ok(dialog) => state.dialogs.push(Arc::new(dialog)),
+                Err(error) => warn!("Robot picker: {error}"),
             }
-            text(&mut dialog, "robot name", "");
-            let mut cells = vec![];
-            for (i, entry) in s.library.iter().enumerate().filter(|(_, e)| {
-                e.team_key == s.picker_team && s.weight.is_none_or(|w| e.robot.weight_class == w)
-            }) {
-                if let Some(mut cell) = widget(&assets, "exhibition/choosebot_cell.gib") {
-                    image(&mut cell, "bot preview", &format!("exhibition/bot-{i}.tga"));
-                    image(
-                        &mut cell,
-                        "weight icon",
-                        match entry.robot.weight_class {
-                            0 => "exhibition/light_icon.bmp",
-                            1 => "exhibition/medium_icon.bmp",
-                            _ => "exhibition/heavy_icon.bmp",
-                        },
-                    );
-                    cells.push(Cell {
-                        key: format!("robot:{i}"),
-                        template: Some(Arc::new(cell)),
-                        selected: s.picker_bot == Some(i),
-                        ..default()
-                    });
-                }
-            }
-            state.cells.insert("robots grid".into(), cells);
-            if let Some(entry) = s.picker_bot.and_then(|i| s.library.get(i)) {
-                text(&mut dialog, "robot name", &entry.robot.name);
-                state
-                    .values
-                    .insert("team motto".into(), entry.motto.clone());
-                image(&mut dialog, "team logo img", &entry.logo);
-            }
-            if s.picker_bot.is_none() {
-                state.disabled.insert("ok button".into());
-            }
-            state.dialogs.push(Arc::new(dialog));
         }
     }
     if s.exhibition_help {

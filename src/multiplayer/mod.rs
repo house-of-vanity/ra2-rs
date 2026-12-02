@@ -1,4 +1,5 @@
 //! Multiplayer entry point. Exhibition remains a separate single-player workflow.
+mod browser;
 pub(crate) mod check;
 pub(crate) mod prediction;
 mod service;

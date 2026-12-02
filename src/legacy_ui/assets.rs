@@ -9,7 +9,7 @@ use ra2_formats::{
     archive::CfzArchive,
     components::normalize,
     gib::{self, Widget},
-    giff::{self, BitmapFont},
+    giff::BitmapFont,
 };
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
@@ -19,6 +19,7 @@ pub struct LegacyAssets {
     pub images: BTreeMap<String, Pixels>,
     pub fonts: BTreeMap<String, BitmapFont>,
     pub armors: Vec<ra2_formats::armor::ArmorDefinition>,
+    pub(crate) appearance: super::appearance::Appearances,
 }
 pub fn decode_image(bytes: &[u8], extension: &str) -> Result<Pixels, String> {
     let image = Image::from_buffer(
@@ -84,8 +85,7 @@ impl LegacyAssets {
         let fallback = super::font::fallback_font();
         for (name, bytes) in archive.files {
             if let Some(name) = name.strip_suffix(".giff") {
-                let mut font = giff::decode(&bytes)?;
-                super::font::extend(&mut font, &fallback);
+                let font = super::font::cached(root, &bytes, &fallback)?;
                 this.fonts.insert(name.into(), font);
             } else if let Some(extension) = name
                 .rsplit('.')
@@ -103,6 +103,7 @@ impl LegacyAssets {
             this.images.len(),
             this.fonts.len()
         );
+        this.appearance = super::appearance::Appearances::load(root, &this.fonts)?;
         Ok(this)
     }
     pub fn widget(&self, path: &str) -> Result<Arc<Widget>, String> {
@@ -113,7 +114,22 @@ impl LegacyAssets {
     }
     pub fn image(&self, path: &str) -> Option<&Pixels> {
         let path = normalize(path.trim_start_matches('.'));
-        self.images.get(&path)
+        self.appearance
+            .image(&path)
+            .or_else(|| self.images.get(&path))
+    }
+    pub fn font(&self, name: &str) -> Option<&BitmapFont> {
+        self.appearance.font(name).or_else(|| self.fonts.get(name))
+    }
+    /// Atomically changes the resource resolver; widget and game state are untouched.
+    pub fn select_appearance(&mut self, id: &str) -> Result<bool, String> {
+        self.appearance.select(id)
+    }
+    pub fn appearance_ids(&self) -> Vec<String> {
+        self.appearance.ids()
+    }
+    pub fn appearance_revision(&self) -> u64 {
+        self.appearance.revision
     }
 }
 pub fn load(mut commands: Commands, options: Res<Options>) {
