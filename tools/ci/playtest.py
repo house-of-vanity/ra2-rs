@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 import zipfile
@@ -98,19 +99,36 @@ def download_content(destination):
     validate(destination)
 
 
+def release_version(tag):
+    """Use a portable, ordered release tag as the public package identity."""
+    if not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)[1-9][0-9]*)?", tag):
+        raise ValueError("Expected vMAJOR.MINOR.PATCH[-alphaN|-betaN|-rcN] release tag")
+    return tag[1:]
+
+
 def package(platform, build):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}", build):
-        raise ValueError("Invalid build identifier")
+    version = release_version(build)
+    if platform not in ("windows-x86_64", "macos-arm64"):
+        raise ValueError("Invalid package platform")
     stage = ROOT / "build/playtest"
     stage.mkdir(parents=True, exist_ok=False)
     game = stage / "Game"
     download_content(game)
     dist = ROOT / "dist/playtest"
     dist.mkdir(parents=True, exist_ok=True)
+    metadata = json.dumps({
+        "project": "ra2-rs", "version": version, "tag": build, "platform": platform,
+        "commit": os.environ.get("GITHUB_SHA"),
+        "run_id": os.environ.get("GITHUB_RUN_ID"),
+        "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+        "content_sha256": os.environ.get("PLAYTEST_CONTENT_SHA256"),
+    }, indent=2, sort_keys=True) + "\n"
+    (game / "release.json").write_text(metadata, encoding="utf-8")
+    (dist / "release.json").write_text(metadata, encoding="utf-8")
     if platform == "windows-x86_64":
         shutil.copy2(ROOT / "dist/ra2-rs-windows-x86_64.exe", game / "ra2-rs.exe")
         compiler = Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Inno Setup 6/ISCC.exe"
-        subprocess.run([str(compiler), f"/DBuildId={build}", f"/DGameDir={game}", f"/O{dist}", str(ROOT / "tools/ci/playtest.iss")], check=True)
+        subprocess.run([str(compiler), f"/DReleaseVersion={version}", f"/DGameDir={game}", f"/O{dist}", str(ROOT / "tools/ci/playtest.iss")], check=True)
     else:
         spec = importlib.util.spec_from_file_location("desktop", ROOT / "tools/package-desktop.py")
         desktop = importlib.util.module_from_spec(spec)
@@ -142,8 +160,8 @@ def package(platform, build):
         image.mkdir()
         shutil.move(str(app), image / app.name)
         (image / "Applications").symlink_to("/Applications")
-        subprocess.run(["hdiutil", "create", "-volname", "ra2-rs Playtest", "-srcfolder", str(image), "-format", "UDZO", str(dist / f"ra2-rs-{build}-macos-arm64.dmg")], check=True)
-        subprocess.run(["hdiutil", "verify", str(dist / f"ra2-rs-{build}-macos-arm64.dmg")], check=True)
+        subprocess.run(["hdiutil", "create", "-volname", "ra2-rs Playtest", "-srcfolder", str(image), "-format", "UDZO", str(dist / f"ra2-rs-{version}-macos-arm64.dmg")], check=True)
+        subprocess.run(["hdiutil", "verify", str(dist / f"ra2-rs-{version}-macos-arm64.dmg")], check=True)
     files = sorted(dist.iterdir())
     (dist / "SHA256SUMS").write_text("".join(f"{digest(p)}  {p.name}\n" for p in files), encoding="utf-8")
 
@@ -173,6 +191,19 @@ def upload(path, url, token):
     # Pass credentials over stdin rather than exposing them in process arguments.
     if any(c in token for c in '\r\n"\\'):
         raise ValueError("Invalid deploy token")
+    # Versioned URLs are immutable. Retry identical bytes, reject replacement.
+    request = Request(url, headers={"Authorization": "Bearer " + token})
+    try:
+        with urlopen(request, timeout=180) as response:
+            existing = hashlib.file_digest(response, "sha256").hexdigest()
+    except HTTPError as error:
+        error.close()
+        if error.code != 404:
+            raise
+    else:
+        if existing != digest(path):
+            raise ValueError(f"Release already exists with different bytes: {path.name}; publish a new version")
+        return
     result = subprocess.run([
         "curl", "--config", "-", "--http1.1", "--silent", "--show-error",
         "--fail-with-body", "--retry", "4", "--retry-all-errors",
@@ -192,10 +223,12 @@ def publish(build, platform):
     parts = urlsplit(base)
     if parts.scheme != "https" or not parts.netloc or parts.query or parts.fragment or parts.username:
         raise ValueError("Expected an HTTPS OpenArtifact raw repository URL")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}", build) or platform not in ("windows-x86_64", "macos-arm64"):
+    release_version(build)
+    if platform not in ("windows-x86_64", "macos-arm64"):
         raise ValueError("Invalid publication path")
     token = oidc_token(f"{parts.scheme}://{parts.netloc}")
-    for path in sorted((ROOT / "dist/playtest").iterdir()):
+    # Publish checksums last, after all files they describe.
+    for path in sorted((ROOT / "dist/playtest").iterdir(), key=lambda p: (p.name == "SHA256SUMS", p.name)):
         url = f"{base}/ra2-rs/playtest/{quote(build)}/{platform}/{quote(path.name)}"
         upload(path, url, token)
         print(f"Published {path.name}")

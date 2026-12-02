@@ -1,13 +1,13 @@
 [Setup]
 AppId=cy.hexor.ra2-rs.playtest
 AppName=ra2-rs Playtest
-AppVersion={#BuildId}
+AppVersion={#ReleaseVersion}
 DefaultDirName={localappdata}\Programs\ra2-rs-playtest
 DefaultGroupName=ra2-rs Playtest
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputBaseFilename=ra2-rs-{#BuildId}-windows-x86_64-setup
+OutputBaseFilename=ra2-rs-{#ReleaseVersion}-windows-x86_64-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

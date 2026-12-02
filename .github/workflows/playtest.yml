@@ -2,7 +2,7 @@ name: Playtest installers (OpenArtifact)
 
 on:
   push:
-    tags: ['**']
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -81,7 +81,7 @@ jobs:
             runner: macos-15
     env:
       RELEASE_TAG: ${{ github.ref_name }}
-      BUILD_ID: playtest-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      BUILD_ID: ${{ github.ref_name }}
       CARGO_NET_RETRY: '5'
       PLAYTEST_REPOSITORY_URL: ${{ vars.PLAYTEST_REPOSITORY_URL || 'https://repo.hexor.cy/repos/raw/binaries' }}
       PLAYTEST_OIDC_POLICY: github-ra2-playtest-publish
@@ -98,6 +98,10 @@ jobs:
         shell: python
         run: |
           import os
+          import sys
+          sys.path.insert(0, "tools/ci")
+          import playtest
+          playtest.release_version(os.environ["BUILD_ID"])
           required = ('PLAYTEST_CONTENT_URL', 'PLAYTEST_CONTENT_SHA256', 'PLAYTEST_REPOSITORY_URL', 'PLAYTEST_OIDC_POLICY', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN')
           missing = [key for key in required if not os.environ.get(key)]
           if missing:

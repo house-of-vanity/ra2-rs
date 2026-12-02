@@ -1,9 +1,10 @@
 # Playtest installers
 
-Every pushed tag builds a Windows x64 per-user installer and an Apple
-Silicon DMG in `.github/workflows/playtest.yml`. The engine reports its Cargo
-version; the package build ID identifies the commit and workflow run, allowing
-arbitrary test tags without editing Cargo.toml. Each job builds, packages, tests and
+Release tags (`vMAJOR.MINOR.PATCH`, optionally `-alphaN`, `-betaN` or `-rcN`)
+build a Windows x64 per-user installer and an Apple Silicon DMG in
+`.github/workflows/playtest.yml`. Use increasing versions, for example
+`v0.1.0-rc3`, `v0.1.0-rc4`, then `v0.1.0`. The tag supplies the package version;
+the engine still reports its Cargo version. Each job builds, packages, tests and
 uploads on the same runner. It uses no Actions artifacts, caches, GitHub Release
 uploads or package attestations for the content or installers. The existing
 `release.yml` continues to publish standalone engine binaries separately.
@@ -84,19 +85,35 @@ uploaded there.
 Official references: [CI OIDC](https://openartifact.github.io/latest/integrations/ci)
 and [declarative manifests](https://openartifact.github.io/latest/integrations/declarative).
 
-Files appear under:
+## Release layout and reuse
+
+Files use the same layout for every release and platform:
 
 ```text
-<repository>/ra2-rs/playtest/playtest-<commit>-<run_id>-<run_attempt>/windows-x86_64/ra2-rs-...-setup.exe
-<repository>/ra2-rs/playtest/playtest-<commit>-<run_id>-<run_attempt>/windows-x86_64/SHA256SUMS
-<repository>/ra2-rs/playtest/playtest-<commit>-<run_id>-<run_attempt>/macos-arm64/ra2-rs-....dmg
-<repository>/ra2-rs/playtest/playtest-<commit>-<run_id>-<run_attempt>/macos-arm64/SHA256SUMS
+<repository>/ra2-rs/playtest/v0.1.0-rc3/windows-x86_64/ra2-rs-0.1.0-rc3-windows-x86_64-setup.exe
+<repository>/ra2-rs/playtest/v0.1.0-rc3/macos-arm64/ra2-rs-0.1.0-rc3-macos-arm64.dmg
 ```
 
-Reruns use a new directory. A failed platform does not prevent the other platform
-from publishing; there is no shared `latest` pointer. Missing configuration fails
-the playtest job before compilation. The content URL and checksum are already
-configured; uploading installers requires the server-side OIDC setup above.
+Each platform directory also contains `release.json` and `SHA256SUMS`.
+The metadata records the version, tag, platform, source commit, CI run and attempt,
+and content checksum. The same metadata is installed beside the Windows engine
+and included in the macOS app's `Contents/Resources/Game` directory. Windows
+also displays the release version in installer properties. Hashes and run IDs
+remain available for diagnosis without making download names longer.
+
+For other projects, reuse the layout
+`<project>/<channel>/<tag>/<platform>/<project>-<version>-<platform>.<format>`:
+keep version parsing in one function, validate before compiling, record provenance
+in the package, generate checksums, and publish through scoped OIDC permissions.
+The `playtest` channel stays under the existing permission prefix; no server policy
+change or migration is required. Old download URLs continue to work.
+
+Published version URLs are immutable: identical bytes are accepted on retry;
+different bytes at an existing URL fail before upload. A rebuilt installer or
+changed provenance requires a new version tag. Do not move or reuse release tags.
+There is no mutable `latest` pointer. Each platform publishes independently;
+`SHA256SUMS` is uploaded last, after the installer and metadata. Consumers
+should verify all listed files and their checksums.
 
 ## Installation
 
@@ -107,7 +124,7 @@ content is refreshed on upgrade. User-created files are not explicitly deleted.
 
 On macOS, drag `ra2-rs.app` to Applications. The app includes all content and
 copies it on first launch to
-`~/Library/Application Support/ra2-rs/playtest/<build-id>` so teams and settings
+`~/Library/Application Support/ra2-rs/playtest/<tag>` so teams and settings
 are writable outside the signed application. Each build has independent local
 game data. Removing the app does not delete this data. The build is ad-hoc signed,
 not Apple Developer ID signed or notarized; macOS may require approval through

@@ -8,11 +8,60 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
+from urllib.error import HTTPError
 
 import playtest
 
 
 class ContentTests(unittest.TestCase):
+    def test_release_tags_are_portable_versions(self):
+        for tag in ("v0.1.0", "v1.2.3-rc2", "v1.2.3-beta1", "v1.2.3-alpha4"):
+            self.assertEqual(playtest.release_version(tag), tag[1:])
+        for tag in ("../bad", "test", "v01.2.3", "v1.2", "v1.2.3-rc0", "v1.2.3/evil"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                playtest.release_version(tag)
+
+    def test_windows_package_records_version_and_provenance(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "dist").mkdir()
+            (root / "dist/ra2-rs-windows-x86_64.exe").write_bytes(b"engine")
+            def content(destination):
+                destination.mkdir(parents=True)
+            with patch.object(playtest, "ROOT", root), patch.object(playtest, "download_content", side_effect=content), patch.object(playtest.subprocess, "run") as run, patch.dict(os.environ, GITHUB_SHA="abc123"):
+                playtest.package("windows-x86_64", "v0.1.0-rc3")
+            metadata = root / "dist/playtest/release.json"
+            self.assertEqual(json.loads(metadata.read_text())["version"], "0.1.0-rc3")
+            self.assertEqual(json.loads(metadata.read_text())["commit"], "abc123")
+            self.assertEqual(metadata.read_bytes(), (root / "build/playtest/Game/release.json").read_bytes())
+            self.assertIn("/DReleaseVersion=0.1.0-rc3", run.call_args.args[0])
+            self.assertIn("release.json", (root / "dist/playtest/SHA256SUMS").read_text())
+
+    def test_publication_uses_version_path_and_checksums_last(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dist = root / "dist/playtest"
+            dist.mkdir(parents=True)
+            for name in ("SHA256SUMS", "release.json", "ra2-rs-0.1.0-rc3-windows-x86_64-setup.exe"):
+                (dist / name).write_bytes(b"fixture")
+            with patch.object(playtest, "ROOT", root), patch.dict(os.environ, PLAYTEST_REPOSITORY_URL="https://example.test/repos/raw/binaries"), patch.object(playtest, "oidc_token", return_value="token"), patch.object(playtest, "upload") as upload:
+                playtest.publish("v0.1.0-rc3", "windows-x86_64")
+            urls = [call.args[1] for call in upload.call_args_list]
+            self.assertTrue(all("/ra2-rs/playtest/v0.1.0-rc3/windows-x86_64/" in url for url in urls))
+            self.assertTrue(urls[-1].endswith("/SHA256SUMS"))
+
+    def test_existing_release_is_immutable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "setup.exe"
+            path.write_bytes(b"fixture")
+            with patch.object(playtest, "urlopen", return_value=io.BytesIO(b"fixture")), patch.object(playtest.subprocess, "run") as run:
+                playtest.upload(path, "https://example.test/setup.exe", "token")
+                run.assert_not_called()
+            with patch.object(playtest, "urlopen", return_value=io.BytesIO(b"different")), patch.object(playtest.subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "different bytes"):
+                    playtest.upload(path, "https://example.test/setup.exe", "token")
+                run.assert_not_called()
+
     def test_bundle_can_be_assembled_without_premature_signature(self):
         spec = importlib.util.spec_from_file_location("desktop", playtest.ROOT / "tools/package-desktop.py")
         desktop = importlib.util.module_from_spec(spec)
@@ -30,7 +79,7 @@ class ContentTests(unittest.TestCase):
             path = Path(temp) / "setup.exe"
             path.write_bytes(b"fixture")
             result = type("Result", (), {"returncode": 0, "stdout": json.dumps({"sha256": playtest.digest(path)})})()
-            with patch.object(playtest.subprocess, "run", return_value=result) as run:
+            with patch.object(playtest, "urlopen", side_effect=HTTPError("https://example.test/setup.exe", 404, "Missing", {}, None)), patch.object(playtest.subprocess, "run", return_value=result) as run:
                 playtest.upload(path, "https://example.test/setup.exe", "private-token")
                 args = run.call_args.args[0]
                 self.assertNotIn("private-token", " ".join(args))
@@ -39,7 +88,7 @@ class ContentTests(unittest.TestCase):
                 self.assertNotIn("--location", args)
                 self.assertIn("private-token", run.call_args.kwargs["input"])
             result.stdout = json.dumps({"sha256": "0" * 64})
-            with patch.object(playtest.subprocess, "run", return_value=result):
+            with patch.object(playtest, "urlopen", side_effect=HTTPError("https://example.test/setup.exe", 404, "Missing", {}, None)), patch.object(playtest.subprocess, "run", return_value=result):
                 with self.assertRaisesRegex(ValueError, "checksum mismatch"):
                     playtest.upload(path, "https://example.test/setup.exe", "private-token")
 
