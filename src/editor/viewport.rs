@@ -1,3 +1,4 @@
+mod mounts;
 use super::{Editor, Mode, catalog::Catalog, placement};
 use crate::{
     frontend::{Navigation, Page},
@@ -14,6 +15,7 @@ use bevy::{
     prelude::*,
     render::render_resource::TextureFormat,
 };
+pub(super) use mounts::MountGlyph;
 use ra2_formats::components::normalize;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -27,12 +29,11 @@ pub struct View {
     pub preview: Entity,
     main_overlay: Entity,
     preview_overlay: Entity,
-    ghost_materials: Vec<Handle<StandardMaterial>>,
-    ghost_state: Option<bool>,
     ghost_socket: u32,
-    mount_root: Option<Entity>,
-    mount_stamp: (u64, String, u32),
-    mounts: Vec<Mount>,
+    mount_stamp: Option<(u64, String, u32, Option<usize>, u32, u32)>,
+    mount_camera: Mat4,
+    mounts: Vec<Pick>,
+    pub(super) mount_glyphs: Vec<MountGlyph>,
     baseplate_texture: Option<Handle<Image>>,
     pub target: Handle<Image>,
     pub preview_target: Handle<Image>,
@@ -49,9 +50,13 @@ pub struct View {
     preview_root: Option<Entity>,
     revision: u64,
     mode: Option<Mode>,
+    moving: Option<usize>,
+    ghost_moving: Option<usize>,
     component: String,
     cache: TextureCache,
     ghost_root: Option<Entity>,
+    ghost_materials: Vec<Handle<StandardMaterial>>,
+    ghost_pulsing: bool,
     ghost_key: String,
     pub preview_yaw: f32,
     pub preview_pitch: f32,
@@ -70,11 +75,40 @@ pub struct Pick {
     pub face: usize,
     pub uv: Vec2,
 }
-struct Mount {
-    pick: Pick,
-    pose: Mat4,
-    normal: Entity,
-    selected: Entity,
+#[derive(Component)]
+pub(super) struct SelectableSurface {
+    index: usize,
+    original: Handle<StandardMaterial>,
+    highlighted: Option<Handle<StandardMaterial>>,
+}
+pub(super) fn highlight_selection(
+    editor: Res<Editor>,
+    mut surfaces: Query<(
+        &mut SelectableSurface,
+        &mut MeshMaterial3d<StandardMaterial>,
+    )>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let selected = editor
+        .selected
+        .filter(|_| editor.mode == Mode::Components && editor.pending.is_none());
+    for (mut part, mut material) in &mut surfaces {
+        if selected == Some(part.index) {
+            if part.highlighted.is_none()
+                && let Some(mut tint) = materials.get(&part.original).cloned()
+            {
+                tint.emissive += LinearRgba::rgb(0.055, 0.15, 0.17);
+                part.highlighted = Some(materials.add(tint));
+            }
+            if let Some(tint) = &part.highlighted
+                && material.0 != *tint
+            {
+                material.0 = tint.clone();
+            }
+        } else if material.0 != part.original {
+            material.0 = part.original.clone();
+        }
+    }
 }
 struct PaintTexture<'a>(&'a [u8]);
 impl TextureSource for PaintTexture<'_> {
@@ -171,6 +205,16 @@ pub fn setup(
         Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.9, -0.6, 0.0)),
         RenderLayers::from_layers(&[7, 8, 9]),
     ));
+    // Reveal the mounting plate and roller when orbiting underneath the editor floor.
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 2800.,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(0.7, -2., 1.3).looking_at(Vec3::ZERO, Vec3::Y),
+        RenderLayers::layer(7),
+    ));
     commands.insert_resource(View {
         pose: Transform::default(),
         yaw: 0.65,
@@ -180,12 +224,11 @@ pub fn setup(
         preview,
         main_overlay,
         preview_overlay,
-        ghost_materials: vec![],
-        ghost_state: None,
         ghost_socket: 0,
-        mount_root: None,
-        mount_stamp: (u64::MAX, String::new(), 0),
+        mount_stamp: None,
+        mount_camera: Mat4::ZERO,
         mounts: vec![],
+        mount_glyphs: vec![],
         baseplate_texture,
         target,
         preview_target,
@@ -202,9 +245,13 @@ pub fn setup(
         preview_root: None,
         revision: u64::MAX,
         mode: None,
+        moving: None,
+        ghost_moving: None,
         component: String::new(),
         cache: TextureCache::default(),
         ghost_root: None,
+        ghost_materials: Vec::new(),
+        ghost_pulsing: false,
         ghost_key: String::new(),
         preview_yaw: 0.8,
         preview_pitch: 0.45,
@@ -230,10 +277,34 @@ pub fn update(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    windows: Query<&Window>,
 ) {
     let taking_snapshot = editor.snapshot_requested;
     let active =
         nav.page == Page::Workshop || (nav.page == Page::Settings && nav.back == Page::Workshop);
+    if active
+        && editor.mode == Mode::Components
+        && !taking_snapshot
+        && let (Some(region), Ok(window)) = (
+            output.regions.get("3d component placeholder"),
+            windows.single(),
+        )
+    {
+        let size = (region.width() * output.scale * window.resolution.scale_factor())
+            .ceil()
+            .clamp(512., 2048.) as u32;
+        if images
+            .get(&view.target)
+            .is_some_and(|image| image.width() != size)
+            && let Some(mut image) = images.get_mut(&view.target)
+        {
+            image.resize(bevy::render::render_resource::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            });
+        }
+    }
     let eye = Vec3::new(
         view.yaw.sin() * view.pitch.cos(),
         view.pitch.sin(),
@@ -354,32 +425,22 @@ pub fn update(
         .filter(|_| !pending.is_empty())
         .map(|m| m.key.clone())
         .unwrap_or_else(|| pending.clone());
-    if ghost_key != view.ghost_key || view.ghost_socket != editor.selected_socket {
+    if ghost_key != view.ghost_key
+        || view.ghost_socket != editor.selected_socket
+        || view.ghost_moving != editor.moving
+    {
+        view.ghost_materials.clear();
         if let Some(root) = view.ghost_root.take() {
             commands.entity(root).despawn();
         }
-        view.ghost_materials.clear();
-        view.ghost_state = None;
         if let Some(asset) = catalog.components.get(&pending) {
             let source = editor
                 .ghost_model
                 .as_ref()
                 .map(|m| &m.model)
                 .unwrap_or(&asset.model);
-            let mut model = (**source).clone();
-            fn tint(m: &mut arena_core::Material) {
-                m.alpha = 0.6;
-                m.color = [1.0, 1.0, 1.0];
-                m.two_sided = true;
-                for sub in m.submaterials.values_mut() {
-                    tint(sub);
-                }
-            }
-            for m in model.materials.values_mut() {
-                tint(m);
-            }
             if let Ok(prepared) = render::prepare_model(
-                &model,
+                source,
                 &FileTextures::new(asset.source.parent().unwrap()),
                 &RenderSettings::default(),
                 &mut view.cache,
@@ -387,50 +448,93 @@ pub fn update(
                 &mut materials,
                 &mut images,
             ) {
-                view.ghost_materials = prepared.material_handles().cloned().collect();
+                for handle in prepared.material_handles() {
+                    view.ghost_materials.push(handle.clone());
+                    if let Some(mut material) = materials.get_mut(handle) {
+                        material.emissive = LinearRgba::rgb(0.018, 0.035, 0.03);
+                    }
+                }
                 view.ghost_root = Some(prepared.spawn_on_layer(
                     &mut commands,
                     "Placement preview",
                     Transform::default(),
-                    9,
+                    7,
                 ));
-                if let (Some(root), Some((_, selected)), Some(socket)) = (
-                    view.ghost_root,
-                    &view.socket_models,
-                    placement::selected_socket(source, editor.selected_socket),
-                ) {
-                    let marker = selected.spawn_on_layer(
-                        &mut commands,
-                        "Selected placement mount",
-                        Transform::from_matrix(marker_pose(socket)),
-                        9,
-                    );
-                    commands.entity(marker).insert(ChildOf(root));
+                if let Some(index) = editor.moving {
+                    let children: Vec<_> =
+                        view.assembly.as_ref().map_or_else(Vec::new, |assembly| {
+                            let inverse = assembly.parts[index].transform.inverse();
+                            assembly
+                                .parts
+                                .iter()
+                                .filter(|p| {
+                                    p.visible
+                                        && p.component != index
+                                        && editor.moving_contains(p.component)
+                                })
+                                .filter_map(|p| {
+                                    view.models.get(&p.model).map(|m| {
+                                        (p.component, (**m).clone(), inverse * p.transform)
+                                    })
+                                })
+                                .collect()
+                        });
+                    for (id, model, transform) in children {
+                        let key = normalize(&editor.document.robot.components[id].definition);
+                        let Some(asset) = catalog.components.get(&key) else {
+                            continue;
+                        };
+                        if let Ok(prepared) = render::prepare_model(
+                            &model,
+                            &FileTextures::new(asset.source.parent().unwrap()),
+                            &RenderSettings::default(),
+                            &mut view.cache,
+                            &mut meshes,
+                            &mut materials,
+                            &mut images,
+                        ) {
+                            let child = prepared.spawn_on_layer(
+                                &mut commands,
+                                "Moving attachment preview",
+                                Transform::from_matrix(transform),
+                                7,
+                            );
+                            commands
+                                .entity(child)
+                                .insert(ChildOf(view.ghost_root.unwrap()));
+                        }
+                    }
                 }
             }
         }
         view.ghost_key = ghost_key;
         view.ghost_socket = editor.selected_socket;
+        view.ghost_moving = editor.moving;
+    }
+    let pulsing = editor.suggestions.as_ref().is_some_and(|s| s.shown);
+    if pulsing || view.ghost_pulsing {
+        let glow = if pulsing {
+            let wave = 0.5 - 0.5 * (time.elapsed_secs() * std::f32::consts::TAU / 2.2).cos();
+            LinearRgba::rgb(0.035, 0.12 + 0.34 * wave, 0.10 + 0.25 * wave)
+        } else {
+            LinearRgba::rgb(0.018, 0.035, 0.03)
+        };
+        for handle in &view.ghost_materials {
+            if let Some(mut mat) = materials.get_mut(handle) {
+                mat.emissive = glow;
+            }
+        }
+        view.ghost_pulsing = pulsing;
     }
     if let Some(root) = view.ghost_root {
         commands.entity(root).insert((
             Transform::from_matrix(editor.ghost_pose.unwrap_or(Mat4::IDENTITY)),
-            Visibility::Visible,
+            if editor.ghost_pose.is_some() {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            },
         ));
-        if view.ghost_state != Some(editor.ghost_valid) {
-            for handle in &view.ghost_materials {
-                if let Some(mut material) = materials.get_mut(handle) {
-                    material.base_color = if editor.ghost_valid {
-                        Color::srgba(1., 1., 1., 0.65)
-                    } else {
-                        Color::srgba(1., 0.08, 0.06, 0.8)
-                    };
-                    material.alpha_mode = AlphaMode::Blend;
-                    material.unlit = true;
-                }
-            }
-            view.ghost_state = Some(editor.ghost_valid);
-        }
     }
     if editor.snapshot_requested {
         editor.snapshot_requested = false;
@@ -491,6 +595,7 @@ pub fn update(
     if view.revision != editor.document.revision
         || view.mode != Some(editor.mode)
         || view.end_preview != end_preview
+        || view.moving != editor.moving
     {
         if let Some(root) = view.root.take() {
             commands.entity(root).despawn();
@@ -566,6 +671,9 @@ pub fn update(
                     );
                 }
                 for part in assembly.parts.iter().filter(|p| p.visible) {
+                    if editor.moving_contains(part.component) {
+                        continue;
+                    }
                     if part.component == 0 && matches!(editor.mode, Mode::Components | Mode::Wiring)
                     {
                         continue;
@@ -625,6 +733,17 @@ pub fn update(
                             7,
                         );
                         commands.entity(entity).insert(ChildOf(root));
+                        if editor.mode == Mode::Components {
+                            for ((_, entity), handle) in
+                                objects.iter().zip(model.material_handles())
+                            {
+                                commands.entity(*entity).insert(SelectableSurface {
+                                    index: part.component,
+                                    original: handle.clone(),
+                                    highlighted: None,
+                                });
+                            }
+                        }
                         let original_objects = view.models[&part.model]
                             .objects
                             .iter()
@@ -654,6 +773,7 @@ pub fn update(
         view.revision = editor.document.revision;
         view.mode = Some(editor.mode);
         view.end_preview = end_preview;
+        view.moving = editor.moving;
     }
     if let Some(preview) = &mut view.action_preview {
         preview.update(
@@ -751,98 +871,7 @@ pub fn update(
         view.component = editor.component.clone();
         view.socket_selected = editor.selected_socket;
     }
-    let mount_stamp = (
-        editor.document.revision,
-        editor.pending.clone().unwrap_or_default(),
-        editor.selected_socket,
-    );
-    if view.mount_stamp != mount_stamp {
-        if let Some(root) = view.mount_root.take() {
-            commands.entity(root).despawn();
-        }
-        view.mounts.clear();
-        if editor.pending.is_some()
-            && let (Some(assembly), Some((normal, selected))) =
-                (&view.assembly, &view.socket_models)
-        {
-            let root = commands
-                .spawn((Transform::default(), Visibility::default()))
-                .id();
-            let mut mounts = Vec::new();
-            for part in assembly
-                .parts
-                .iter()
-                .filter(|p| p.component > 0 && p.visible)
-            {
-                if let Some(model) = view.models.get(&part.model) {
-                    for socket in &model.attachments {
-                        let Some(id) = placement::socket_id(socket) else {
-                            continue;
-                        };
-                        let own_type = editor
-                            .pending
-                            .as_ref()
-                            .and_then(|key| catalog.components.get(key))
-                            .and_then(|a| {
-                                placement::selected_socket(&a.model, editor.selected_socket)
-                            })
-                            .and_then(|a| a.properties.get("attach"))
-                            .map_or("", String::as_str);
-                        if !placement::available_target(&editor, own_type, part.component, socket) {
-                            continue;
-                        }
-                        let pose = part.transform * marker_pose(socket);
-                        let normal_root = normal.spawn_on_layer(
-                            &mut commands,
-                            "Target attachment",
-                            Transform::from_matrix(pose),
-                            9,
-                        );
-                        let selected_root = selected.spawn_on_layer(
-                            &mut commands,
-                            "Selected target attachment",
-                            Transform::from_matrix(pose),
-                            9,
-                        );
-                        commands.entity(normal_root).insert(ChildOf(root));
-                        commands.entity(selected_root).insert(ChildOf(root));
-                        let frame = part.transform * socket.transform;
-                        mounts.push(Mount {
-                            pick: Pick {
-                                attachment: Some(id),
-                                component: part.component,
-                                position: frame.transform_point3(Vec3::ZERO),
-                                normal: -frame.transform_vector3(Vec3::Z).normalize(),
-                                face: 0,
-                                uv: Vec2::ZERO,
-                            },
-                            pose,
-                            normal: normal_root,
-                            selected: selected_root,
-                        });
-                    }
-                }
-            }
-            view.mount_root = Some(root);
-            view.mounts = mounts;
-        }
-        view.mount_stamp = mount_stamp;
-    }
-    for marker in &view.mounts {
-        let selected = editor.ghost_pick.as_ref().is_some_and(|p| {
-            p.component == marker.pick.component && p.attachment == marker.pick.attachment
-        });
-        commands.entity(marker.normal).insert(if selected {
-            Visibility::Hidden
-        } else {
-            Visibility::Visible
-        });
-        commands.entity(marker.selected).insert(if selected {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        });
-    }
+    view.update_mounts(&editor, &catalog);
 }
 fn spawn_baseplate(
     commands: &mut Commands,
@@ -876,17 +905,18 @@ fn spawn_baseplate(
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; count])
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    let grid = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.5, 0.5, 0.5),
+        base_color_texture: texture,
+        double_sided: true,
+        cull_mode: None,
+        unlit: true,
+        ..default()
+    });
     commands.spawn((
         Name::new("Original green baseplate grid"),
         Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.5, 0.5, 0.5),
-            base_color_texture: texture,
-            double_sided: true,
-            cull_mode: None,
-            unlit: true,
-            ..default()
-        })),
+        MeshMaterial3d(grid),
         Transform::default(),
         RenderLayers::layer(7),
         ChildOf(parent),
@@ -963,15 +993,11 @@ impl View {
         .normalize();
         (self.pose.translation, self.pose.rotation * direction)
     }
-    pub fn floor_pick(&self, point: Vec2, region: Rect) -> Pick {
+    pub fn floor_pick(&self, point: Vec2, region: Rect, editor: &Editor) -> Pick {
         let (origin, direction) = self.ray(point, region);
-        let t = if direction.y.abs() > 1e-5 {
-            -origin.y / direction.y
-        } else {
-            self.distance
-        };
-        let mut position = origin + direction * t.clamp(0.1, self.distance * 3.);
-        position.y = 0.;
+        let height = placement::horizontal_anchor(editor).map_or(0., |p| p.y);
+        let position =
+            placement::drag::DragBounds::for_editor(editor).floor_point(origin, direction, height);
         Pick {
             attachment: None,
             component: 0,
@@ -981,49 +1007,95 @@ impl View {
             uv: Vec2::ZERO,
         }
     }
-    pub fn pick(&self, point: Vec2, region: Rect, skip_chassis: bool) -> Option<Pick> {
+    pub(super) fn hits_ghost(&self, editor: &Editor, point: Vec2, region: Rect) -> bool {
+        let (Some(model), Some(pose)) = (&editor.ghost_model, editor.ghost_pose) else {
+            return false;
+        };
         let (origin, direction) = self.ray(point, region);
-        if let Some(bounds) = self.socket_bounds
-            && let Some(marker) = self
-                .mounts
-                .iter()
-                .filter_map(|m| ray_box(origin, direction, m.pose, bounds).map(|t| (t, m)))
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-        {
-            return Some(marker.1.pick.clone());
+        model
+            .model
+            .objects
+            .iter()
+            .filter(|o| o.visible)
+            .any(|object| {
+                let transform = pose * object.transform;
+                object.faces.iter().any(|face| {
+                    arena_core::damage::ray_triangle(
+                        origin,
+                        direction,
+                        face.vertices
+                            .map(|i| transform.transform_point3(object.vertices[i])),
+                    )
+                    .is_some()
+                })
+            })
+    }
+    pub fn pick(&self, point: Vec2, region: Rect, skip_chassis: bool) -> Option<Pick> {
+        if let Some(pick) = self.pick_mount(point, region) {
+            return Some(pick);
         }
-        self.pick_geometry(point, region, skip_chassis, false)
+        self.pick_geometry(self.ray(point, region), skip_chassis, false)
     }
     /// Base-mounted parts follow the baseplate under the pointer, including
     /// between other parts. Only explicit, filtered connector markers snap.
-    pub fn placement_pick(&self, point: Vec2, region: Rect, base: bool) -> Option<Pick> {
-        let (origin, direction) = self.ray(point, region);
-        if let Some(bounds) = self.socket_bounds
-            && let Some((_, marker)) = self
-                .mounts
-                .iter()
-                .filter_map(|m| ray_box(origin, direction, m.pose, bounds).map(|t| (t, m)))
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-        {
-            return Some(marker.pick.clone());
-        }
-        self.pick_geometry(point, region, false, base)
-    }
-    fn pick_geometry(
+    pub fn placement_pick(
         &self,
         point: Vec2,
         region: Rect,
+        editor: &Editor,
+        catalog: &Catalog,
+    ) -> Option<Pick> {
+        let base = placement::pending_base_mount(editor, catalog);
+        let (origin, direction) = self.ray(point, region);
+        // A raised part's mount follows the pointer on its current plane. The
+        // native BOT still stores the resulting X/Z relative to the baseplate.
+        let height = if base {
+            placement::horizontal_anchor(editor).map_or(0., |p| p.y)
+        } else {
+            0.
+        };
+        let chassis_ray = (origin - Vec3::Y * height, direction);
+        if placement::floor_only(editor, catalog) {
+            return self.pick_geometry(chassis_ray, false, true);
+        }
+        if let Some(pick) = self.pick_mount(point, region) {
+            return Some(pick);
+        }
+        if base {
+            self.pick_geometry(chassis_ray, false, true)
+        } else {
+            // A socket-only part stays under the cursor until it reaches a visible glyph.
+            None
+        }
+    }
+    fn pick_geometry(
+        &self,
+        ray: (Vec3, Vec3),
         skip_chassis: bool,
         only_chassis: bool,
     ) -> Option<Pick> {
-        let (origin, direction) = self.ray(point, region);
+        self.pick_scene(ray, skip_chassis, only_chassis, None)
+    }
+    fn pick_scene(
+        &self,
+        (origin, direction): (Vec3, Vec3),
+        skip_chassis: bool,
+        only_chassis: bool,
+        moving: Option<&Editor>,
+    ) -> Option<Pick> {
         let assembly = self.assembly.as_ref()?;
         let mut nearest = f32::INFINITY;
         let mut hit = None;
         for part in assembly.parts.iter().filter(|p| {
-            p.visible && (!skip_chassis || p.component != 0) && (!only_chassis || p.component == 0)
+            p.visible
+                && !moving.is_some_and(|e| e.moving_contains(p.component))
+                && (!skip_chassis || p.component != 0)
+                && (!only_chassis || p.component == 0)
         }) {
             let model = self.models.get(&part.model)?;
+            let floor = (part.component == 0
+                && (only_chassis || matches!(self.mode, Some(Mode::Components | Mode::Wiring))))
+            .then(|| model.bounds().map_or(0., |(min, _)| min.y));
             for object in &model.objects {
                 if !object.visible {
                     continue;
@@ -1033,13 +1105,10 @@ impl View {
                     let [a, b, c] = face
                         .vertices
                         .map(|i| pose.transform_point3(object.vertices[i]));
-                    if part.component == 0
-                        && matches!(self.mode, Some(Mode::Components | Mode::Wiring))
+                    if floor
+                        .is_some_and(|floor| [a, b, c].iter().any(|p| (p.y - floor).abs() > 1e-4))
                     {
-                        let floor = model.bounds().map_or(0., |(min, _)| min.y);
-                        if [a, b, c].iter().any(|p| (p.y - floor).abs() > 1e-4) {
-                            continue;
-                        }
+                        continue;
                     }
                     let edge1 = b - a;
                     let edge2 = c - a;
@@ -1140,7 +1209,11 @@ mod socket_tests {
         let socket = |id: u32, pose| arena_core::Attachment {
             name: String::new(),
             transform: pose,
-            properties: [("id".into(), id.to_string())].into(),
+            properties: [
+                ("id".into(), id.to_string()),
+                ("attach".into(), "Base_F".into()),
+            ]
+            .into(),
         };
         let model = Model {
             attachments: vec![
@@ -1187,7 +1260,11 @@ mod socket_tests {
                 .map(|id| arena_core::Attachment {
                     name: String::new(),
                     transform: Mat4::from_translation(Vec3::Z * id as f32),
-                    properties: [("id".into(), id.to_string())].into(),
+                    properties: [
+                        ("id".into(), id.to_string()),
+                        ("attach".into(), "Base_F".into()),
+                    ]
+                    .into(),
                 })
                 .collect(),
             ..Default::default()

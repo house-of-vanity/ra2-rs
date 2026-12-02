@@ -1,7 +1,11 @@
 //! Robot workshop: source GUI, neutral editable document and native file adapter.
 pub(crate) mod catalog;
 pub(crate) mod controls;
+mod fit_map;
+mod guides;
 mod heading;
+mod interior;
+mod intersection;
 mod painting;
 pub(crate) mod panels;
 mod placement;
@@ -35,7 +39,11 @@ pub enum Dialog {
     SavePrompt,
     Export,
     Import,
-    Controller(u32),
+    Controller {
+        kind: u32,
+        position: [i32; 2],
+        creating: bool,
+    },
     Connection,
     Message(String),
     PaintImport,
@@ -52,8 +60,12 @@ pub struct Editor {
     pub mode: Mode,
     pub category: String,
     pub component: String,
+    pub(crate) catalog_selection: bool,
     pub selected: Option<usize>,
     pub pending: Option<String>,
+    pub moving: Option<usize>,
+    pub(crate) move_grab: Option<(Vec2, Vec2)>,
+    pub preferred_components: std::collections::BTreeMap<String, String>,
     pub selected_socket: u32,
     pub attach_angle: f32,
     pub attach_rotation_remainder: f32,
@@ -91,6 +103,15 @@ pub struct Editor {
     pub decal_scale: f32,
     pub paint_export_current: bool,
     pub attach_offset: f32,
+    pub floor_snap: bool,
+    pub(crate) placement_help_open: bool,
+    pub(super) minimap_follows_camera: bool,
+    pub(super) minimap_pinned: bool,
+    pub(super) minimap_folded: bool,
+    pub(super) show_fit_areas: bool,
+    pub(crate) suggestions: Option<fit_map::suggest::Session>,
+    pub(crate) fit_contacts: Vec<placement::FitContact>,
+    pub(crate) fit_reason: Option<String>,
     pub ghost_pick: Option<viewport::Pick>,
     pub ghost_pose: Option<Mat4>,
     pub ghost_model: Option<ra2_formats::assembly::ResolvedComponent>,
@@ -107,8 +128,12 @@ impl Default for Editor {
             mode: Mode::Overview,
             category: "power".into(),
             component: String::new(),
+            catalog_selection: false,
             selected: None,
             pending: None,
+            moving: None,
+            move_grab: None,
+            preferred_components: default(),
             selected_socket: 1,
             attach_angle: 0.0,
             attach_rotation_remainder: 0.0,
@@ -146,11 +171,45 @@ impl Default for Editor {
             decal_scale: 0.3,
             paint_export_current: false,
             attach_offset: 0.0,
+            floor_snap: false,
+            placement_help_open: false,
+            minimap_follows_camera: false,
+            minimap_pinned: false,
+            minimap_folded: false,
+            show_fit_areas: false,
+            suggestions: None,
+            fit_contacts: vec![],
+            fit_reason: None,
             ghost_pick: None,
             ghost_pose: None,
             ghost_model: None,
             ghost_valid: false,
         }
+    }
+}
+impl Editor {
+    pub fn moving_contains(&self, index: usize) -> bool {
+        self.moving
+            .is_some_and(|root| self.subtree_contains(root, index))
+    }
+
+    fn subtree_contains(&self, root: usize, mut index: usize) -> bool {
+        for _ in 0..self.document.robot.components.len() {
+            if index == root {
+                return true;
+            }
+            let Some(parent) = self
+                .document
+                .robot
+                .components
+                .get(index)
+                .and_then(|c| c.parent)
+            else {
+                break;
+            };
+            index = parent;
+        }
+        false
     }
 }
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
@@ -159,20 +218,38 @@ pub struct EditorPlugin;
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Editor>()
+            .init_resource::<fit_map::Cache>()
             .add_systems(
                 Startup,
-                (setup, viewport::setup)
+                (
+                    setup,
+                    viewport::setup,
+                    guides::setup,
+                    guides::help::setup,
+                    fit_map::setup,
+                )
                     .chain()
                     .after(crate::legacy_ui::assets::load),
             )
             .configure_sets(Update, (legacy_ui::Input, Edit, legacy_ui::Paint).chain())
             .add_systems(
                 Update,
-                (controls::input, viewport::update, sync)
+                (
+                    controls::input,
+                    viewport::update,
+                    viewport::highlight_selection,
+                    sync,
+                )
                     .chain()
                     .in_set(Edit),
             )
             .add_systems(Update, smoke::run.after(Edit).before(legacy_ui::Paint));
+        app.add_systems(
+            Update,
+            (fit_map::update, guides::update, guides::help::update)
+                .chain()
+                .after(legacy_ui::Paint),
+        );
     }
 }
 pub(crate) fn setup(
@@ -185,6 +262,16 @@ pub(crate) fn setup(
         warn!("Workshop catalog: {e}");
         Catalog::default()
     });
+    if let Some(mut icon) = assets.image("botlab/remove_button_s.bmp").cloned() {
+        for pixel in icon.rgba.chunks_exact_mut(4) {
+            let grey =
+                (0.30 * pixel[0] as f32 + 0.59 * pixel[1] as f32 + 0.11 * pixel[2] as f32) as u8;
+            pixel[..3].fill(grey);
+        }
+        assets
+            .images
+            .insert("botlab/remove_disabled.bmp".into(), icon);
+    }
     editor.component = catalog
         .browser("power")
         .first()
@@ -285,7 +372,19 @@ fn sync(
         Mode::Test => "testarena",
     };
     if let Ok(panel) = assets.widget(&format!("botlab/{panel}.gib")) {
-        ui.slots.insert("content slot".into(), panel);
+        let mut panel = (*panel).clone();
+        if editor.mode == Mode::Components {
+            panels::placement_buttons(&mut panel);
+        }
+        ui.slots
+            .insert("content slot".into(), std::sync::Arc::new(panel));
+    }
+    if editor
+        .selected
+        .is_none_or(|i| i == 0 || i >= editor.document.robot.components.len())
+        || editor.pending.is_some()
+    {
+        ui.disabled.insert("remove button".into());
     }
     for (name, selected) in [
         ("overview button", editor.mode == Mode::Overview),
@@ -401,7 +500,10 @@ fn sync(
                 .map(|a| Cell {
                     key: format!("component:{}", a.key),
                     image: a.preview.clone(),
-                    selected: editor.component == a.key,
+                    selected: catalog
+                        .styles_for(&editor.component)
+                        .first()
+                        .is_some_and(|(_, key)| *key == a.key),
                     ..default()
                 })
                 .collect(),
@@ -489,9 +591,9 @@ fn sync(
             Dialog::SavePrompt => "botlab/save_dialog",
             Dialog::Export => "botlab/exportbot",
             Dialog::Import => "botlab/importbot",
-            Dialog::Controller(1) => "botlab/ctrl_analog_props",
-            Dialog::Controller(2) => "botlab/ctrl_switch_props",
-            Dialog::Controller(_) => "botlab/ctrl_button_props",
+            Dialog::Controller { kind: 1, .. } => "botlab/ctrl_analog_props",
+            Dialog::Controller { kind: 2, .. } => "botlab/ctrl_switch_props",
+            Dialog::Controller { .. } => "botlab/ctrl_button_props",
             Dialog::Connection => match editor
                 .selected_controller
                 .and_then(|i| editor.document.robot.controllers.get(i))
@@ -507,7 +609,7 @@ fn sync(
             Dialog::Help => "help/helpframe",
         };
         if let Ok(mut panel) = assets.widget(&format!("{file}.gib")) {
-            if matches!(dialog, Dialog::Controller(_)) {
+            if matches!(dialog, Dialog::Controller { .. }) {
                 for name in ["input1", "input2"] {
                     panels::patch(
                         std::sync::Arc::make_mut(&mut panel),

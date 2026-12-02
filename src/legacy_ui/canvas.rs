@@ -19,7 +19,7 @@ impl Pixels {
     pub fn bounds(&self) -> Rect {
         Rect::from_corners(Vec2::ZERO, Vec2::new(self.width as f32, self.height as f32))
     }
-    fn pixel(&mut self, x: i32, y: i32, color: [u8; 4]) {
+    pub(crate) fn pixel(&mut self, x: i32, y: i32, color: [u8; 4]) {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
             return;
         }

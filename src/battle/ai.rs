@@ -73,13 +73,17 @@ impl StuckPolicy {
 pub(crate) fn update(
     mut session: ResMut<Session>,
     nav: Res<Navigation>,
+    net: Res<crate::multiplayer::Multiplayer>,
     catalog: Res<crate::editor::catalog::Catalog>,
     poses: Query<&Transform, With<RobotBody>>,
     arena_poses: Query<&Transform, Without<RobotBody>>,
     mut brains: Local<BTreeMap<u32, Brain>>,
     mut facing_cache: Local<BTreeMap<Entity, f32>>,
 ) {
-    if session.network || nav.page != Page::Match || session.phase != Phase::Playing {
+    if (session.network && (!session.authority || session.net_waiting || session.net_paused))
+        || nav.page != Page::Match
+        || session.phase != Phase::Playing
+    {
         if session.robots.is_empty() || session.phase == Phase::Setup {
             brains.clear();
             facing_cache.clear();
@@ -160,8 +164,14 @@ pub(crate) fn update(
         .collect();
     let session = &mut *session;
     let geometry = &session.arena_state.ai_obstacles;
+    let session_network = session.network;
     for robot in &mut session.robots {
-        if robot.id == 1 || !robot.running {
+        if (if session_network {
+            !net.computer_slot(robot.id as usize - 1)
+        } else {
+            robot.id == 1
+        }) || !robot.running
+        {
             continue;
         }
         let Some(me) = robots.iter().find(|other| other.id == robot.id).copied() else {

@@ -45,6 +45,10 @@ pub fn decode_image(bytes: &[u8], extension: &str) -> Result<Pixels, String> {
 impl LegacyAssets {
     pub fn load(root: &Path) -> Result<Self, String> {
         let mut this = Self::default();
+        this.images.insert(
+            "multiplayer/refresh.png".into(),
+            decode_image(include_bytes!("../../assets/icons/refresh.png"), "png")?,
+        );
         let mut files = vec![];
         crate::content::scan(&root.join("UI"), &mut files)?;
         for path in files {

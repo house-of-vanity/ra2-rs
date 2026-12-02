@@ -174,7 +174,17 @@ pub(crate) fn setup(
         }
     }
 }
-fn play(mut commands: Commands, mut sounds: ResMut<Sounds>, voices: Query<(), With<Voice>>) {
+fn play(
+    mut commands: Commands,
+    mut sounds: ResMut<Sounds>,
+    mut voices: Query<Option<&mut AudioSink>, With<Voice>>,
+    levels: Res<crate::frontend::AudioLevels>,
+) {
+    if levels.is_changed() {
+        for mut sink in voices.iter_mut().flatten() {
+            sink.set_volume(Volume::Linear(0.7 * levels.game));
+        }
+    }
     let available = 16usize.saturating_sub(voices.iter().count());
     for name in std::mem::take(&mut sounds.pending)
         .into_iter()
@@ -185,7 +195,7 @@ fn play(mut commands: Commands, mut sounds: ResMut<Sounds>, voices: Query<(), Wi
                 Voice,
                 AudioPlayer(handle.clone()),
                 PlaybackSettings {
-                    volume: Volume::Linear(0.7),
+                    volume: Volume::Linear(0.7 * levels.game),
                     ..PlaybackSettings::DESPAWN
                 },
             ));

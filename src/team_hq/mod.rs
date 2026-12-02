@@ -423,10 +423,40 @@ fn input(
     }
     for event in std::mem::take(&mut events.0) {
         let result = match event {
-            UiEvent::Activate { name, owner, .. } => {
+            UiEvent::Activate {
+                name,
+                owner,
+                double,
+                ..
+            } => {
                 sounds.play("Sounds/button_click.wav");
+                // The first click selects this cell; the second invokes its normal open action.
+                let action = if double && hq.dialog.is_none() {
+                    match nav.page {
+                        Page::TeamSelect
+                            if name
+                                .strip_prefix("team:")
+                                .and_then(|n| n.parse().ok())
+                                .is_some_and(|id| Some(id) == hq.selected) =>
+                        {
+                            "continue button"
+                        }
+                        Page::TeamHQ
+                            if name
+                                .strip_prefix("robot:")
+                                .and_then(|n| n.parse::<usize>().ok())
+                                == Some(hq.slot)
+                                && hq.slot_selected =>
+                        {
+                            "workshop button"
+                        }
+                        _ => &name,
+                    }
+                } else {
+                    &name
+                };
                 hq.activate(
-                    &name,
+                    action,
                     &owner,
                     &mut ui,
                     &mut editor,

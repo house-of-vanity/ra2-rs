@@ -14,6 +14,8 @@ pub struct Drag {
     last: Vec2,
     start: Vec2,
     last_click: Option<(String, std::time::Duration, Vec2)>,
+    last_activation: Option<(MouseButton, Page, String, std::time::Duration, Vec2)>,
+    moved: bool,
     paste: Option<(String, bevy::clipboard::ClipboardRead)>,
     text_cursor: bool,
     hover_last: Option<Vec2>,
@@ -42,6 +44,7 @@ pub fn input(
         return;
     };
     if !nav.legacy_visible() || nav.page == Page::Settings || options.editor_smoke_test {
+        drag.last_activation = None;
         if drag.text_cursor {
             commands
                 .entity(window_id)
@@ -73,6 +76,18 @@ pub fn input(
     let text_cursor = hit
         .as_ref()
         .is_some_and(|h| h.editable && output.fields.contains_key(&h.name));
+    if buttons.just_pressed(MouseButton::Left)
+        && !drag
+            .last_activation
+            .as_ref()
+            .is_some_and(|(button, page, name, _, _)| {
+                *button == MouseButton::Left
+                    && *page == nav.page
+                    && hit.as_ref().is_some_and(|h| h.name == *name)
+            })
+    {
+        drag.last_activation = None;
+    }
     if drag.text_cursor != text_cursor {
         let icon = if text_cursor {
             bevy::window::SystemCursorIcon::Text
@@ -112,6 +127,7 @@ pub fn input(
             drag.button = Some(button);
             drag.last = p;
             drag.start = p;
+            drag.moved = false;
             if hit.kind == "Slider" {
                 let ratio = if hit.horizontal {
                     (p.x - hit.rect.min.x) / hit.rect.width()
@@ -173,15 +189,38 @@ pub fn input(
                     point: p,
                     button,
                 });
-                if button == MouseButton::Left
+                if matches!(button, MouseButton::Left | MouseButton::Middle)
+                    && !drag.moved
                     && p.distance(drag.start) < 4.0
                     && hit.as_ref().is_some_and(|h| h.name == drag.name)
                 {
-                    events.0.push(UiEvent::Activate {
-                        name: drag.name.clone(),
-                        owner: drag.owner.clone(),
-                        point: p,
-                    });
+                    let double = drag.last_activation.take().is_some_and(
+                        |(previous, page, name, at, point)| {
+                            previous == button
+                                && page == nav.page
+                                && name == drag.name
+                                && now.saturating_sub(at).as_millis() <= 500
+                                && point.distance(p) <= 5.
+                        },
+                    );
+                    if !double {
+                        drag.last_activation = Some((button, nav.page, drag.name.clone(), now, p));
+                    }
+                    if button == MouseButton::Left {
+                        events.0.push(UiEvent::Activate {
+                            name: drag.name.clone(),
+                            owner: drag.owner.clone(),
+                            point: p,
+                            double,
+                        });
+                    } else if double {
+                        events.0.push(UiEvent::DoubleMiddle {
+                            name: drag.name.clone(),
+                            point: p,
+                        });
+                    }
+                } else {
+                    drag.last_activation = None;
                 }
             }
             state.pressed.clear();
@@ -206,6 +245,7 @@ pub fn input(
     if let (Some(p), Some(button)) = (cursor, drag.button)
         && p != drag.last
     {
+        drag.moved |= p.distance(drag.start) >= 4.;
         if button == MouseButton::Left && p.distance(drag.start) >= 4.0 {
             let image = match drag.name.as_str() {
                 "new analog" => Some("botlab/ctrl_analog.bmp".to_string()),

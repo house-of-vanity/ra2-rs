@@ -166,7 +166,8 @@ fn screenshot(world: &mut World, name: &str) {
 }
 fn run(world: &mut World, mut check: Local<Check>) {
     check.frames += 1;
-    if check.frames < 12 {
+    let interval = if matches!(check.stage, 2 | 8) { 2 } else { 12 };
+    if check.frames < interval {
         return;
     }
     check.frames = 0;
@@ -182,9 +183,29 @@ fn run(world: &mut World, mut check: Local<Check>) {
         0 => {
             world.resource_mut::<Navigation>().page = Page::TeamSelect;
         }
-        1 => screenshot(world, "select"),
+        1 => {
+            screenshot(world, "select");
+            let name = world
+                .resource::<Output>()
+                .hits
+                .iter()
+                .find(|h| h.name.starts_with("team:"))
+                .unwrap()
+                .name
+                .clone();
+            check.release = Some(click(world, &name));
+        }
         2 => {
-            check.release = Some(click(world, "continue button"));
+            assert_eq!(world.resource::<Navigation>().page, Page::TeamSelect);
+            let name = world
+                .resource::<Output>()
+                .hits
+                .iter()
+                .find(|h| h.name.starts_with("team:"))
+                .unwrap()
+                .name
+                .clone();
+            check.release = Some(click(world, &name));
         }
         3 => {
             assert_eq!(world.resource::<Navigation>().page, Page::TeamHQ);
@@ -211,7 +232,8 @@ fn run(world: &mut World, mut check: Local<Check>) {
             check.release = Some(click(world, "robot:0"));
         }
         8 => {
-            check.release = Some(click(world, "workshop button"));
+            assert_eq!(world.resource::<Navigation>().page, Page::TeamHQ);
+            check.release = Some(click(world, "robot:0"));
         }
         9 => {
             assert_eq!(world.resource::<Navigation>().page, Page::Workshop);

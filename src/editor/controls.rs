@@ -18,6 +18,43 @@ use std::path::{Path, PathBuf};
 
 const ATTACH_ROTATION_STEP: f32 = std::f32::consts::PI / 12.0;
 
+fn new_control(
+    editor: &mut Editor,
+    ui: &mut legacy_ui::State,
+    name: &str,
+    preferred: [i32; 2],
+) -> Result<(), String> {
+    let position = std::iter::once(preferred)
+        .chain((0..12).map(|i| [i % 4, i / 4]))
+        .find(|p| {
+            (0..4).contains(&p[0])
+                && (0..3).contains(&p[1])
+                && !editor
+                    .document
+                    .robot
+                    .controllers
+                    .iter()
+                    .any(|c| c.position == *p)
+        })
+        .ok_or("The control grid is full")?;
+    let (kind, label) = match name {
+        "new analog" => (1, "New Analog"),
+        "new switch" => (2, "New Switch"),
+        _ => (4, "New Button"),
+    };
+    editor.key_native = [None, None];
+    editor.key_positive = 17;
+    editor.key_negative = 31;
+    editor.controller_kind = kind;
+    ui.values.insert("control name".into(), label.into());
+    editor.dialog = Some(Dialog::Controller {
+        kind,
+        position,
+        creating: true,
+    });
+    Ok(())
+}
+
 fn swap_controller_positions(robot: &mut RobotDefinition, from: [i32; 2], to: [i32; 2]) {
     if from == to {
         return;
@@ -51,10 +88,30 @@ fn rotate_attach_by_drag(editor: &mut Editor, delta: f32) {
 }
 
 fn select_component(editor: &mut Editor, catalog: &Catalog, key: &str, preserve_socket: bool) {
+    editor.catalog_selection = true;
+    editor.minimap_folded = false;
+    let family = catalog
+        .styles_for(key)
+        .first()
+        .map(|(_, key)| key.clone())
+        .unwrap_or_else(|| key.into());
+    let key = if preserve_socket {
+        key.to_string()
+    } else {
+        editor
+            .preferred_components
+            .get(&family)
+            .cloned()
+            .unwrap_or_else(|| key.into())
+    };
+    editor.preferred_components.insert(family, key.clone());
+    let key = key.as_str();
+    editor.moving = None;
     editor.component = key.into();
     editor.selected = None;
     editor.preview_burst_end = false;
     editor.pending = None;
+    editor.moving = None;
     editor.ghost_pick = None;
     editor.ghost_pose = None;
     editor.ghost_model = None;
@@ -91,14 +148,14 @@ pub fn rebuild(editor: &mut Editor) -> Result<(), String> {
 }
 
 fn remove_selected(editor: &mut Editor) -> Result<(), String> {
-    editor
-        .document
-        .remove_component(editor.selected.ok_or("Select a component")?)?;
+    editor.document.remove_component(
+        editor
+            .moving
+            .or(editor.selected)
+            .ok_or("Select a component")?,
+    )?;
     editor.selected = None;
-    editor.pending = None;
-    editor.ghost_pick = None;
-    editor.ghost_pose = None;
-    editor.ghost_model = None;
+    cancel_move(editor);
     Ok(())
 }
 
@@ -226,10 +283,12 @@ pub fn load(editor: &mut Editor, path: &Path) -> Result<(), String> {
     editor.height = robot.chassis.height;
     editor.closed = editor.outline.len() >= 3;
     editor.document.load(robot);
+    editor.catalog_selection = false;
     editor.source = Some(path.into());
     editor.selected = None;
     editor.preview_burst_end = false;
     editor.pending = None;
+    editor.moving = None;
     editor.ui_revision += 1;
     Ok(())
 }
@@ -239,16 +298,109 @@ pub fn attach(
     pick: &Pick,
     view: &View,
 ) -> Result<(), String> {
-    let component = super::placement::candidate_on_view(editor, catalog, pick, view)?;
-    super::placement::pose(editor, catalog, pick, view)?;
-    editor.document.edit("Attach component", |robot| {
-        robot.components.push(component);
-        Ok(())
-    })?;
-    editor.selected = Some(editor.document.robot.components.len() - 1);
+    let (component, _) = super::placement::checked_candidate(editor, catalog, pick, view)?;
+    commit_placement(editor, component)
+}
+fn commit_placement(editor: &mut Editor, component: RobotComponent) -> Result<(), String> {
+    let moving = editor.moving;
+    editor.document.edit(
+        if moving.is_some() {
+            "Move component"
+        } else {
+            "Attach component"
+        },
+        |robot| {
+            if let Some(index) = moving {
+                let original = &mut robot.components[index];
+                original.parent = component.parent;
+                original.parent_mount = component.parent_mount;
+                original.own_mount = component.own_mount;
+                original.mounting = component.mounting;
+            } else {
+                robot.components.push(component);
+            }
+            Ok(())
+        },
+    )?;
+    editor.selected = Some(moving.unwrap_or(editor.document.robot.components.len() - 1));
+    editor.catalog_selection = false;
+    editor.suggestions = None;
     editor.pending = None;
+    editor.moving = None;
     editor.ui_revision += 1;
     Ok(())
+}
+pub(super) fn begin_move(editor: &mut Editor, catalog: &Catalog) -> Result<(), String> {
+    editor.minimap_folded = false;
+    let index = editor
+        .selected
+        .filter(|i| *i > 0)
+        .ok_or("Select a component to move")?;
+    let part = editor
+        .document
+        .robot
+        .components
+        .get(index)
+        .ok_or("Missing component")?
+        .clone();
+    let key = ra2_formats::components::normalize(&part.definition);
+    if !catalog.components.contains_key(&key) {
+        return Err("Missing component template".into());
+    }
+    let parent = part.parent.ok_or("Missing parent")?;
+    // Use this exact installed transform, including mounts with a non-default rotation.
+    let frozen = catalog.freeze(&editor.document.robot)?;
+    let pose = frozen.assembly.parts[index].transform;
+    let model = frozen
+        .models
+        .into_iter()
+        .nth(index)
+        .ok_or("Missing installed model")?;
+    let position = if parent == 0 {
+        part.mounting.position
+    } else {
+        super::placement::selected_socket(&model.model, part.own_mount)
+            .map_or(pose.transform_point3(Vec3::ZERO), |socket| {
+                (pose * socket.transform).transform_point3(Vec3::ZERO)
+            })
+    };
+    editor.component = key.clone();
+    editor.pending = Some(key);
+    editor.moving = Some(index);
+    editor.floor_snap = false;
+    editor.move_grab = None;
+    editor.selected_socket = part.own_mount;
+    editor.attach_angle = std::f32::consts::PI - part.mounting.twist;
+    editor.attach_offset = part.mounting.offset;
+    editor.attach_rotation_remainder = 0.;
+    editor.ghost_pick = Some(Pick {
+        component: parent,
+        attachment: (parent != 0).then_some(part.parent_mount),
+        normal: part.mounting.rotation * Vec3::Z,
+        position,
+        face: 0,
+        uv: Vec2::ZERO,
+    });
+    editor.ghost_pose = Some(pose);
+    editor.ghost_model = Some(model);
+    editor.ghost_valid = true;
+    editor.fit_contacts.clear();
+    editor.fit_reason = None;
+    Ok(())
+}
+pub(super) fn cancel_move(editor: &mut Editor) {
+    editor.catalog_selection = false;
+    editor.suggestions = None;
+    editor.moving = None;
+    editor.pending = None;
+    editor.move_grab = None;
+    editor.ghost_pick = None;
+    editor.ghost_pose = None;
+    editor.ghost_model = None;
+    editor.fit_contacts.clear();
+    editor.fit_reason = None;
+    editor.ghost_valid = false;
+    editor.ui_revision += 1;
 }
 fn armor(editor: &mut Editor, assets: &LegacyAssets, id: u32) -> Result<(), String> {
     let definition = assets
@@ -326,13 +478,16 @@ fn dialog_ok(
             }
             editor.dialog = None;
         }
-        Some(Dialog::Controller(kind)) => {
+        Some(Dialog::Controller {
+            kind,
+            position,
+            creating,
+        }) => {
             let name = ui
                 .values
                 .get("control name")
                 .cloned()
                 .unwrap_or_else(|| "New Control".into());
-            let position = editor.selected_control_slot;
             let positive = editor.key_positive;
             let negative = editor.key_negative;
             let native = editor.key_native.clone();
@@ -355,12 +510,18 @@ fn dialog_ok(
                     .iter_mut()
                     .find(|c| c.position == position)
                 {
+                    if creating {
+                        return Err("This control slot is occupied".into());
+                    }
                     *old = controller;
-                } else {
+                } else if creating {
                     robot.controllers.push(controller);
+                } else {
+                    return Err("The selected control no longer exists".into());
                 }
                 Ok(())
             })?;
+            editor.selected_control_slot = position;
             editor.selected_controller = editor
                 .document
                 .robot
@@ -430,6 +591,27 @@ fn activate(
     draft: &mut Draft,
     settings: &EngineSettings,
 ) -> Result<(), String> {
+    if let Some(session) = editor.suggestions.as_ref() {
+        if name == "3d component placeholder" {
+            if session.shown
+                && editor.ghost_valid
+                && let Some(pick) = editor.ghost_pick.clone()
+            {
+                attach(editor, catalog, &pick, view)?;
+            }
+            return Ok(());
+        }
+        if !matches!(
+            name,
+            super::guides::PIN
+                | super::guides::ORIENTATION
+                | super::guides::FIT
+                | super::guides::help::TOGGLE
+                | super::guides::help::BODY
+        ) {
+            cancel_move(editor);
+        }
+    }
     if let Some(choice) = name.strip_prefix("choice:")
         && let Some((owner, index)) = choice.rsplit_once(':')
         && let Ok(index) = index.parse::<usize>()
@@ -475,6 +657,17 @@ fn activate(
         return Ok(());
     }
     if name == "save button" {
+        if editor.return_page == Page::Multiplayer
+            && let Some(path) = editor.source.clone()
+        {
+            save(editor, &path)?;
+            editor.dialog = None;
+            if editor.exit_after_save {
+                nav.page = editor.exit_page;
+                editor.exit_after_save = false;
+            }
+            return Ok(());
+        }
         if editor.team_slot.is_some() {
             save_team_slot(editor)?;
             editor.dialog = None;
@@ -532,6 +725,7 @@ fn activate(
     ) {
         editor.preview_burst_end = false;
         editor.pending = None;
+        editor.moving = None;
         editor.ghost_pick = None;
         editor.ghost_pose = None;
     }
@@ -573,7 +767,11 @@ fn activate(
                 "control name".into(),
                 c.name.trim_start_matches("Name: ").into(),
             );
-            editor.dialog = Some(Dialog::Controller(c.kind));
+            editor.dialog = Some(Dialog::Controller {
+                kind: c.kind,
+                position,
+                creating: false,
+            });
         }
         editor.selected_control_slot = position;
         editor.selected_controller = editor
@@ -599,6 +797,7 @@ fn activate(
                 return Err("Build a chassis before testing the robot".into());
             }
             editor.pending = None;
+            editor.moving = None;
             editor.ghost_pick = None;
             editor.ghost_pose = None;
             editor.mode = Mode::Test;
@@ -704,41 +903,54 @@ fn activate(
         "weapons button" => editor.category = "weapons".into(),
         "extras button" => editor.category = "extras".into(),
         "attach button" => {
+            editor.minimap_folded = false;
+            editor.moving = None;
             if editor.document.robot.chassis.model.is_none() {
                 return Err("Build a chassis before attaching components".into());
             }
             editor.pending = Some(editor.component.clone());
+            editor.floor_snap = false;
+            editor.ghost_pick = None;
+            editor.ghost_pose = None;
             editor.attach_angle = 0.0;
             editor.attach_rotation_remainder = 0.0;
             editor.ghost_model = None;
+            editor.fit_reason = None;
+            editor.fit_contacts.clear();
         }
         "remove button" => {
             remove_selected(editor)?;
         }
+        super::guides::help::TOGGLE => editor.placement_help_open = !editor.placement_help_open,
+        super::guides::ORIENTATION => {
+            editor.minimap_follows_camera = !editor.minimap_follows_camera
+        }
+        super::guides::PIN => {
+            editor.minimap_pinned = !editor.minimap_pinned;
+            editor.minimap_folded = !editor.minimap_pinned;
+        }
+        super::guides::FIT => {
+            editor.show_fit_areas = !editor.show_fit_areas;
+            if editor.show_fit_areas {
+                editor.minimap_folded = false;
+            }
+        }
+        super::guides::help::BODY => return Ok(()),
         "snapshot button" => editor.snapshot_requested = true,
         "new analog" | "new switch" | "new button" => {
-            let kind = match name {
-                "new analog" => 1,
-                "new switch" => 2,
-                _ => 4,
-            };
-            editor.controller_kind = kind;
-            editor.key_native = [None, None];
-            ui.values.insert(
-                "control name".into(),
-                format!(
-                    "New {}",
-                    match kind {
-                        1 => "Analog",
-                        2 => "Switch",
-                        _ => "Button",
-                    }
-                ),
-            );
-            editor.dialog = Some(Dialog::Controller(kind));
+            new_control(editor, ui, name, editor.selected_control_slot)?;
         }
         "delete button" if editor.mode == Mode::Wiring => {
             let position = editor.selected_control_slot;
+            if !editor
+                .document
+                .robot
+                .controllers
+                .iter()
+                .any(|c| c.position == position)
+            {
+                return Ok(());
+            }
             editor.document.edit("Delete controller", |r| {
                 r.controllers.retain(|c| c.position != position);
                 r.bindings.retain(|b| b.controller != position);
@@ -832,20 +1044,57 @@ fn activate(
             }
         }
         name if name.contains("3d") => {
+            if name == "3d component placeholder"
+                && editor.mode == Mode::Components
+                && let Some(rect) = output.regions.get(name)
+            {
+                if editor.moving.is_some() {
+                    if !view.hits_ghost(editor, point, *rect) {
+                        cancel_move(editor);
+                    } else if editor.floor_snap
+                        && editor.ghost_valid
+                        && let Some(pick) = editor.ghost_pick.clone()
+                    {
+                        attach(editor, catalog, &pick, view)?;
+                    }
+                    return Ok(());
+                }
+                if editor.pending.is_none() {
+                    editor.catalog_selection = false;
+                    let hit = view
+                        .pick(point, *rect, true)
+                        .map(|p| p.component)
+                        .filter(|&i| i > 0);
+                    if hit.is_some() && editor.selected == hit {
+                        begin_move(editor, catalog)?;
+                    } else {
+                        editor.selected = hit;
+                        if hit.is_some() {
+                            editor.minimap_folded = false;
+                        }
+                        editor.preview_burst_end = false;
+                    }
+                    return Ok(());
+                }
+            }
             if let Some(rect) = output.regions.get(name)
                 && let Some(pick) = if editor.pending.is_some() {
-                    view.placement_pick(
-                        point,
-                        *rect,
-                        super::placement::pending_base_mount(editor, catalog),
-                    )
+                    view.placement_pick(point, *rect, editor, catalog)
                 } else {
                     view.pick(point, *rect, true)
                         .or_else(|| view.pick(point, *rect, false))
                 }
             {
                 if editor.pending.is_some() {
-                    let placement = editor.ghost_pick.clone().unwrap_or(pick);
+                    let placement = if pick.attachment.is_some() {
+                        pick
+                    } else {
+                        editor
+                            .ghost_pick
+                            .clone()
+                            .filter(|p| p.attachment.is_none())
+                            .unwrap_or(pick)
+                    };
                     attach(editor, catalog, &placement, view)?;
                 } else if editor.mode == Mode::Wiring && pick.component > 0 {
                     begin_connection(editor, pick.component)?;
@@ -1045,8 +1294,9 @@ pub(crate) fn dik(key: KeyCode) -> Option<i32> {
     })
 }
 #[allow(clippy::too_many_arguments, reason = "Workshop interaction adapters")]
-pub fn input(
+pub(super) fn input(
     mut editor: ResMut<Editor>,
+    fit_cache: Res<super::fit_map::Cache>,
     mut events: ResMut<Events>,
     mut ui: ResMut<legacy_ui::State>,
     output: Res<Output>,
@@ -1057,10 +1307,26 @@ pub fn input(
     mut draft: ResMut<Draft>,
     settings: Res<EngineSettings>,
     keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
     mut sounds: ResMut<crate::ui_sound::Sounds>,
 ) {
     if nav.page != Page::Workshop {
         return;
+    }
+    if editor.moving.is_some()
+        && mouse.just_pressed(MouseButton::Left)
+        && !matches!(
+            ui.hover.as_str(),
+            "3d component placeholder"
+                | "component 3d preview"
+                | super::guides::help::TOGGLE
+                | super::guides::ORIENTATION
+                | super::guides::PIN
+                | super::guides::FIT
+                | super::guides::help::BODY
+        )
+    {
+        cancel_move(&mut editor);
     }
     if let Some(index) = editor.capture_key {
         for key in keys.get_just_pressed() {
@@ -1078,6 +1344,21 @@ pub fn input(
         }
     } else if ui.focused.is_empty() {
         let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+        if keys.any_just_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
+            editor.minimap_folded = false;
+        }
+        if ctrl
+            && keys.just_pressed(KeyCode::KeyA)
+            && editor.mode == Mode::Components
+            && editor.dialog.is_none()
+        {
+            if let Err(message) =
+                super::fit_map::suggest::request(&mut editor, &catalog, &view, &fit_cache)
+            {
+                editor.dialog = Some(Dialog::Message(message));
+                editor.ui_revision += 1;
+            }
+        }
         if ctrl && keys.just_pressed(KeyCode::KeyZ) {
             editor.document.undo();
             editor.outline = editor.document.robot.chassis.bottom.clone();
@@ -1098,6 +1379,15 @@ pub fn input(
             }
             editor.ui_revision += 1;
         } else if ctrl && keys.just_pressed(KeyCode::KeyS) {
+            if editor.return_page == Page::Multiplayer
+                && let Some(path) = editor.source.clone()
+            {
+                if let Err(message) = save(&mut editor, &path) {
+                    editor.dialog = Some(Dialog::Message(message));
+                }
+                editor.ui_revision += 1;
+                return;
+            }
             editor.dialog = Some(Dialog::Export);
             let name = editor.document.robot.name.clone();
             ui.values.insert("file name".into(), name);
@@ -1108,11 +1398,20 @@ pub fn input(
             editor.ui_revision += 1;
         }
         if keys.just_pressed(KeyCode::Escape) {
+            if editor.placement_help_open {
+                editor.placement_help_open = false;
+                return;
+            }
+            if editor.moving.is_some() || editor.suggestions.is_some() {
+                cancel_move(&mut editor);
+            }
             if editor.mode == Mode::Test && editor.dialog.is_none() {
                 editor.mode = Mode::Components;
             }
             editor.pending = None;
+            editor.moving = None;
             editor.dialog = None;
+            editor.catalog_selection = false;
             ui.focused.clear();
             ui.popup = None;
             editor.ui_revision += 1;
@@ -1120,14 +1419,40 @@ pub fn input(
         if keys.just_pressed(KeyCode::Delete)
             && editor.mode == Mode::Components
             && editor.dialog.is_none()
-            && ui.focused.is_empty()
-            && editor.selected.is_some_and(|index| index > 0)
         {
-            if remove_selected(&mut editor).is_ok() {
+            if editor.pending.is_some() && editor.moving.is_none() {
+                cancel_move(&mut editor);
+            } else if editor.moving.or(editor.selected).is_some_and(|i| i > 0)
+                && let Err(message) = remove_selected(&mut editor)
+            {
+                editor.dialog = Some(Dialog::Message(message));
                 editor.ui_revision += 1;
             }
         }
+        if keys.just_pressed(KeyCode::KeyF)
+            && editor.suggestions.is_none()
+            && editor.pending.is_some()
+            && editor.dialog.is_none()
+            && ui.focused.is_empty()
+            && super::placement::pending_base_mount(&editor, &catalog)
+        {
+            editor.floor_snap = true;
+            super::placement::update_preview(&mut editor, &catalog, &view);
+            editor.ui_revision += 1;
+        }
+        if keys.just_pressed(KeyCode::KeyM)
+            && editor.suggestions.is_none()
+            && editor.mode == Mode::Components
+            && editor.dialog.is_none()
+            && ui.focused.is_empty()
+        {
+            if let Err(message) = begin_move(&mut editor, &catalog) {
+                editor.dialog = Some(Dialog::Message(message));
+            }
+            editor.ui_revision += 1;
+        }
     }
+    super::fit_map::suggest::update(&mut editor, &catalog, &view);
     for event in std::mem::take(&mut events.0) {
         let click = matches!(&event, UiEvent::Activate { .. });
         let old_parts = editor.document.robot.components.len();
@@ -1135,7 +1460,28 @@ pub fn input(
         let old_snapshot = editor.snapshot_requested;
         let dragging = matches!(&event, UiEvent::Drag { .. });
         let result = match event {
-            UiEvent::Activate { name, owner, point } => activate(
+            UiEvent::DoubleMiddle { name, point }
+                if name == "3d component placeholder"
+                    && editor.suggestions.is_none()
+                    && editor.mode == Mode::Components
+                    && editor.dialog.is_none()
+                    && super::placement::pending_base_mount(&editor, &catalog) =>
+            {
+                editor.floor_snap = true;
+                if (editor.moving.is_none()
+                    || editor.ghost_pick.as_ref().is_none_or(|p| p.component != 0))
+                    && let Some(&rect) = output.regions.get(&name)
+                {
+                    editor.ghost_pick = view
+                        .placement_pick(point, rect, &editor, &catalog)
+                        .or_else(|| Some(view.floor_pick(point, rect, &editor)));
+                }
+                super::placement::update_preview(&mut editor, &catalog, &view);
+                Ok(())
+            }
+            UiEvent::Activate {
+                name, owner, point, ..
+            } => activate(
                 &mut editor,
                 &name,
                 &owner,
@@ -1151,8 +1497,21 @@ pub fn input(
             ),
             UiEvent::Value { name, value: text } => value(&mut editor, &name, &text),
             UiEvent::Move { name, point, delta } => {
-                if editor.pending.is_some() && name.contains("3d") && name != "component 3d preview"
+                if editor.pending.is_some()
+                    && editor.suggestions.is_none()
+                    && name.contains("3d")
+                    && name != "component 3d preview"
                 {
+                    let mut target = point;
+                    if editor.moving.is_some() {
+                        let Some((start, offset)) = editor.move_grab else {
+                            continue;
+                        };
+                        if start.distance(point) < 4. {
+                            continue;
+                        }
+                        target += offset;
+                    }
                     let shift =
                         keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
                     let ctrl =
@@ -1160,18 +1519,94 @@ pub fn input(
                     if shift {
                         rotate_attach_by_drag(&mut editor, delta.x);
                     } else if ctrl {
-                        editor.attach_offset =
-                            (editor.attach_offset - delta.y * 0.005).clamp(-1.0, 1.5);
+                        if editor.ghost_pick.is_none()
+                            && let Some(&rect) = output.regions.get(&name)
+                        {
+                            editor.ghost_pick = view
+                                .placement_pick(target, rect, &editor, &catalog)
+                                .or_else(|| Some(view.floor_pick(target, rect, &editor)));
+                        } else if delta.y == 0. && editor.ghost_pose.is_some() {
+                            continue;
+                        }
+                        if editor.floor_snap && delta.y != 0. {
+                            if let Some(pick) = &editor.ghost_pick
+                                && let Some(pose) = editor.ghost_pose
+                                && let Some(model) = &editor.ghost_model
+                                && pick.component == 0
+                                && let Some(socket) = super::placement::selected_socket(
+                                    &model.model,
+                                    editor.selected_socket,
+                                )
+                            {
+                                let frame = pose * socket.transform;
+                                editor.attach_offset =
+                                    frame.transform_point3(Vec3::ZERO).y * frame.z_axis.y.signum();
+                            }
+                            editor.floor_snap = false;
+                            editor.ui_revision += 1;
+                        }
+                        let vertical_sign = editor
+                            .ghost_model
+                            .as_ref()
+                            .zip(editor.ghost_pose)
+                            .and_then(|(m, pose)| {
+                                super::placement::selected_socket(&m.model, editor.selected_socket)
+                                    .map(|s| (pose * s.transform).z_axis.y)
+                            })
+                            .filter(|&y| y < -0.999)
+                            .map_or(1., |_| -1.);
+                        editor.attach_offset -= delta.y * 0.005 * vertical_sign;
                     } else if let Some(rect) = output.regions.get(&name) {
                         editor.ghost_pick = view
-                            .placement_pick(
-                                point,
-                                *rect,
-                                super::placement::pending_base_mount(&editor, &catalog),
-                            )
-                            .or_else(|| Some(view.floor_pick(point, *rect)));
+                            .placement_pick(target, *rect, &editor, &catalog)
+                            .or_else(|| Some(view.floor_pick(target, *rect, &editor)));
+                    }
+                    if !shift && !editor.floor_snap {
+                        editor.attach_offset = super::placement::drag::DragBounds::for_editor(
+                            &editor,
+                        )
+                        .offset(&editor, &catalog, editor.attach_offset);
                     }
                     super::placement::update_preview(&mut editor, &catalog, &view);
+                }
+                continue;
+            }
+            UiEvent::Press {
+                name,
+                point,
+                button: MouseButton::Left,
+            } if editor.moving.is_some()
+                && editor.suggestions.is_none()
+                && name == "3d component placeholder" =>
+            {
+                if let Some(rect) = output.regions.get(&name)
+                    && view.hits_ghost(&editor, point, *rect)
+                {
+                    let offset = super::placement::horizontal_anchor(&editor)
+                        .and_then(|p| super::guides::project(&view, p))
+                        .map_or(Vec2::ZERO, |p| rect.min + p * rect.size() - point);
+                    editor.move_grab = Some((point, offset));
+                }
+                Ok(())
+            }
+            UiEvent::Release {
+                name,
+                point,
+                button: MouseButton::Left,
+            } if editor.moving.is_some() && name == "3d component placeholder" => {
+                if let Some((start, _)) = editor.move_grab.take()
+                    && start.distance(point) >= 4.
+                {
+                    if !output.regions.get(&name).is_some_and(|r| r.contains(point)) {
+                        cancel_move(&mut editor);
+                    } else if editor.ghost_valid
+                        && let Some(pick) = editor.ghost_pick.clone()
+                    {
+                        if let Err(message) = attach(&mut editor, &catalog, &pick, &view) {
+                            editor.fit_reason = Some(message);
+                            editor.ghost_valid = false;
+                        }
+                    }
                 }
                 continue;
             }
@@ -1292,28 +1727,10 @@ pub fn input(
                         .and_then(|h| h.name.strip_prefix("control:"))
                         .and_then(|s| s.parse::<i32>().ok())
                 {
-                    editor.selected_control_slot = [slot % 4, slot / 4];
-                    editor.selected_controller = editor
-                        .document
-                        .robot
-                        .controllers
-                        .iter()
-                        .position(|c| c.position == editor.selected_control_slot);
-                    if editor.selected_controller.is_none() {
-                        let _ = activate(
-                            &mut editor,
-                            &name,
-                            "",
-                            point,
-                            &catalog,
-                            &assets,
-                            &mut ui,
-                            &output,
-                            &mut view,
-                            &mut nav,
-                            &mut draft,
-                            &settings,
-                        );
+                    if let Err(message) =
+                        new_control(&mut editor, &mut ui, &name, [slot % 4, slot / 4])
+                    {
+                        editor.dialog = Some(Dialog::Message(message));
                     }
                 }
                 if button == MouseButton::Left
@@ -1421,6 +1838,115 @@ pub fn samples(
 #[cfg(test)]
 mod slot_tests {
     use super::*;
+
+    #[test]
+    fn new_controls_fill_empty_cells_without_replacing_the_focused_control() {
+        let mut editor = Editor::default();
+        let mut ui = legacy_ui::State::default();
+        let mut nav = Navigation {
+            page: Page::Workshop,
+            back: Page::TeamHQ,
+        };
+        let catalog = Catalog::default();
+        for i in 0..12 {
+            new_control(
+                &mut editor,
+                &mut ui,
+                ["new button", "new analog", "new switch"][i % 3],
+                [0, 0],
+            )
+            .unwrap();
+            dialog_ok(&mut editor, &ui, &catalog, &mut nav).unwrap();
+            assert_eq!(editor.document.robot.controllers.len(), i + 1);
+            assert_eq!(
+                editor.selected_control_slot,
+                [(i % 4) as i32, (i / 4) as i32]
+            );
+            assert_eq!(editor.document.robot.controllers[0].kind, 4);
+        }
+        assert!(new_control(&mut editor, &mut ui, "new analog", [0, 0]).is_err());
+        assert_eq!(editor.document.robot.controllers.len(), 12);
+    }
+
+    #[test]
+    fn moving_preserves_identity_settings_children_and_undo() {
+        let mut editor = Editor::default();
+        let mut motor = editor.document.robot.components[0].clone();
+        motor.parent = Some(0);
+        motor.settings.insert("start_angle".into(), "1.5".into());
+        editor.document.robot.components.push(motor.clone());
+        let mut child = motor.clone();
+        child.parent = Some(1);
+        editor.document.robot.components.push(child.clone());
+        let before = editor.document.robot.clone();
+        editor.moving = Some(1);
+        let mut target = motor;
+        target.mounting.position = Vec3::new(0.1, 0., 0.2);
+        target.settings.clear();
+        commit_placement(&mut editor, target).unwrap();
+        assert_eq!(editor.document.robot.components.len(), 3);
+        assert_eq!(
+            format!("{:?}", editor.document.robot.components[2]),
+            format!("{:?}", child)
+        );
+        assert_eq!(
+            editor.document.robot.components[1].settings["start_angle"],
+            "1.5"
+        );
+        assert_eq!(
+            editor.document.robot.components[1].mounting.position,
+            Vec3::new(0.1, 0., 0.2)
+        );
+        assert_eq!(editor.selected, Some(1));
+        assert!(editor.document.undo());
+        assert_eq!(
+            format!("{:?}", editor.document.robot),
+            format!("{:?}", before)
+        );
+    }
+
+    #[test]
+    fn browser_restores_last_variant_per_family() {
+        use super::super::catalog::ComponentAsset;
+        use std::sync::Arc;
+        let base = "components/motor.txt";
+        let variant = "components/styles/motorhp.txt";
+        let asset = |key: &str, definition| ComponentAsset {
+            key: key.into(),
+            reference: key.into(),
+            definition,
+            model: Arc::new(Model::default()),
+            source: Default::default(),
+            preview: String::new(),
+        };
+        let catalog = Catalog {
+            components: [
+                (
+                    base.into(),
+                    asset(
+                        base,
+                        ra2_formats::components::ComponentDefinition::parse(
+                            "styles=Standard,MotorHP.txt,High power",
+                        ),
+                    ),
+                ),
+                (
+                    variant.into(),
+                    asset(
+                        variant,
+                        ra2_formats::components::ComponentDefinition::parse(""),
+                    ),
+                ),
+            ]
+            .into(),
+            ..default()
+        };
+        let mut editor = Editor::default();
+        select_component(&mut editor, &catalog, variant, true);
+        select_component(&mut editor, &catalog, "components/other.txt", false);
+        select_component(&mut editor, &catalog, base, false);
+        assert_eq!(editor.component, variant);
+    }
 
     #[test]
     fn shift_rotation_accumulates_into_fifteen_degree_steps() {

@@ -28,6 +28,9 @@ pub enum Notice {
 #[derive(Clone, Debug)]
 pub enum Request {
     Select(Player, Vec<u8>),
+    Computer(Player, Vec<u8>),
+    RemoveComputer(u8),
+    Alias(String),
     Ready(bool),
     Settings(Settings),
     Start,
@@ -59,6 +62,7 @@ pub struct Node {
     pub notices: VecDeque<Notice>,
     pub inputs: BTreeMap<u8, Wiring>,
     pub rtt_us: u64,
+    pub peer_rtt_us: BTreeMap<u8, u64>,
     uploads: BTreeMap<Digest, BotUpload>,
     outbound: VecDeque<(PeerId, Digest, usize)>,
     input_sequences: BTreeMap<u8, (u64, u64)>,
@@ -73,6 +77,7 @@ pub struct Node {
 fn empty(slot: u8) -> Player {
     Player {
         slot,
+        computer: false,
         alias: format!("Player {}", slot + 1),
         team: String::new(),
         bot_name: String::new(),
@@ -99,6 +104,7 @@ impl Node {
             notices: VecDeque::new(),
             inputs: BTreeMap::new(),
             rtt_us: 0,
+            peer_rtt_us: BTreeMap::new(),
             uploads: BTreeMap::new(),
             input_sequences: BTreeMap::new(),
             input_generation: 0,
@@ -126,7 +132,8 @@ impl Node {
         }
         if self.local == HOST
             && (peer.0 >= self.settings.capacity() as u64
-                || self.players.len() >= self.settings.capacity())
+                || self.players.len() >= self.settings.capacity()
+                || self.players.contains_key(&(peer.0 as u8)))
         {
             return Err(Error::Limit);
         }
@@ -194,6 +201,7 @@ impl Node {
         }
         p.slot = peer.0 as u8;
         p.ready = false;
+        p.computer = false;
         p.validate()?;
         self.players.insert(p.slot, p.clone());
         if self.bots.contains_key(&p.digest) {
@@ -222,8 +230,70 @@ impl Node {
                 })
             })
     }
+    pub fn peer_latencies(&self, now: u64) -> Vec<(u8, Option<u64>, bool)> {
+        self.links
+            .keys()
+            .map(|peer| {
+                (
+                    peer.0 as u8,
+                    self.peer_rtt_us.get(&(peer.0 as u8)).copied(),
+                    self.last_seen
+                        .get(peer)
+                        .is_none_or(|seen| now.saturating_sub(*seen) > 3_000_000),
+                )
+            })
+            .collect()
+    }
     pub fn request(&mut self, r: Request) -> Result<()> {
         match r {
+            Request::Alias(alias) => {
+                Control::Alias(alias.clone()).validate()?;
+                if self.local == HOST {
+                    self.players.get_mut(&0).ok_or(Error::Phase)?.alias = alias;
+                    self.roster()?;
+                } else {
+                    self.send(HOST, Control::Alias(alias))?;
+                }
+            }
+            Request::Computer(mut p, bytes) => {
+                if self.local != HOST {
+                    return Err(Error::Unauthorized);
+                }
+                if self.stage != Stage::Lobby {
+                    return Err(Error::Phase);
+                }
+                if p.slot == 0
+                    || p.slot as usize >= self.settings.capacity()
+                    || self.players.get(&p.slot).is_some_and(|p| !p.computer)
+                    || bytes.is_empty()
+                    || bytes.len() > MAX_BOT_BYTES
+                {
+                    return Err(Error::Limit);
+                }
+                p.digest = *blake3::hash(&bytes).as_bytes();
+                p.size = bytes.len() as u32;
+                p.computer = true;
+                p.ready = true;
+                p.validate()?;
+                self.bots.insert(p.digest, bytes);
+                self.players.insert(p.slot, p.clone());
+                for peer in self.links.keys().copied().collect::<Vec<_>>() {
+                    self.offer(peer, p.digest)?;
+                }
+                self.roster()?;
+            }
+            Request::RemoveComputer(slot) => {
+                if self.local != HOST {
+                    return Err(Error::Unauthorized);
+                }
+                if self.stage != Stage::Lobby
+                    || !self.players.get(&slot).is_some_and(|p| p.computer)
+                {
+                    return Err(Error::Phase);
+                }
+                self.players.remove(&slot);
+                self.roster()?;
+            }
             Request::Select(mut p, bytes) => {
                 if self.stage != Stage::Lobby || bytes.is_empty() || bytes.len() > MAX_BOT_BYTES {
                     return Err(Error::Phase);
@@ -260,7 +330,7 @@ impl Node {
                 }
                 self.settings = settings;
                 for p in self.players.values_mut() {
-                    p.ready = false;
+                    p.ready = p.computer;
                 }
                 self.roster()?;
             }
@@ -363,7 +433,7 @@ impl Node {
                 }
                 self.stage = Stage::Lobby;
                 for p in self.players.values_mut() {
-                    p.ready = false;
+                    p.ready = p.computer;
                 }
                 self.inputs.clear();
                 self.input_sequences.clear();
@@ -405,7 +475,7 @@ impl Node {
             return Err(Error::Phase);
         }
         self.loaded.insert(peer);
-        if self.loaded.len() == self.players.len() {
+        if self.loaded.len() == self.players.values().filter(|p| !p.computer).count() {
             self.stage = Stage::Playing;
             self.broadcast(Control::Begin { epoch })?;
             self.notices.push_back(Notice::Begin(epoch));
@@ -416,6 +486,13 @@ impl Node {
         c.validate()?;
         if self.local == HOST {
             match c {
+                Control::Alias(alias) => {
+                    self.players
+                        .get_mut(&(from.0 as u8))
+                        .ok_or(Error::Unauthorized)?
+                        .alias = alias;
+                    self.roster()?;
+                }
                 Control::Connected => {
                     self.roster()?;
                     let digests = self
@@ -606,6 +683,7 @@ impl Node {
         Ok(())
     }
     pub fn drop_peer(&mut self, peer: PeerId, reason: &str) -> Result<()> {
+        self.peer_rtt_us.remove(&(peer.0 as u8));
         self.links.remove(&peer);
         self.last_seen.remove(&peer);
         self.installed.remove(&peer);
@@ -654,6 +732,11 @@ impl Node {
                         let c: Control = decode(&bytes)?;
                         if let Control::Pong(t) = c {
                             self.rtt_us = now.saturating_sub(t);
+                            let sample = self.rtt_us;
+                            self.peer_rtt_us
+                                .entry(p.0 as u8)
+                                .and_modify(|old| *old = (*old * 3 + sample) / 4)
+                                .or_insert(sample);
                         } else {
                             self.control(p, c)?;
                         }

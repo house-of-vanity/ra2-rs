@@ -33,10 +33,26 @@ pub(super) fn input(
     mut draft: ResMut<crate::frontend::Draft>,
     settings: Res<crate::settings::EngineSettings>,
     mut clipboard: ResMut<Clipboard>,
+    mut editor: ResMut<crate::editor::Editor>,
     time: Res<Time<Real>>,
 ) {
     if nav.page != Page::Multiplayer {
         return;
+    }
+    if let Some((slot, index)) = net.editing.take() {
+        if let Some(entry) = battle.library.get_mut(index) {
+            if let Ok(bytes) = std::fs::read(&entry.path)
+                && let Ok(robot) = ra2_formats::bot::decode(&bytes)
+            {
+                entry.robot = Arc::new(robot);
+            }
+        }
+        let result = if slot == net.local {
+            net.choose(&battle, index)
+        } else {
+            net.choose_computer(&battle, slot, index)
+        };
+        show_error(&mut net, result);
     }
     for event in std::mem::take(&mut events.0) {
         let event = match event {
@@ -50,6 +66,7 @@ pub(super) fn input(
                 continue;
             }
             UiEvent::Submit(field) if field == "IP address" && net.ip_dialog => UiEvent::Activate {
+                double: false,
                 name: "connect button".into(),
                 owner: String::new(),
                 point: Vec2::ZERO,
@@ -57,7 +74,21 @@ pub(super) fn input(
             other => other,
         };
         match event {
-            UiEvent::Activate { name, owner, .. } => {
+            UiEvent::Activate {
+                name,
+                owner,
+                double,
+                ..
+            } => {
+                if net.screen == Screen::Lobby
+                    && !net.picker
+                    && !double
+                    && name.split_once('/').is_some_and(|(_, control)| {
+                        matches!(control, "team name" | "bot name" | "bot img")
+                    })
+                {
+                    continue;
+                }
                 sounds.play("Sounds/button_click.wav");
                 if let Some(choice) = name.strip_prefix("choice:")
                     && let Some((dropdown, index)) = choice.rsplit_once(':')
@@ -143,7 +174,11 @@ pub(super) fn input(
                         "cancel button" => net.picker = false,
                         "ok button" => {
                             if let Some(i) = net.picker_bot {
-                                let result = net.choose(&battle, i);
+                                let result = if let Some(slot) = net.picker_slot {
+                                    net.choose_computer(&battle, slot, i)
+                                } else {
+                                    net.choose(&battle, i)
+                                };
                                 show_error(&mut net, result);
                                 net.picker = false;
                             }
@@ -199,12 +234,39 @@ pub(super) fn input(
                         "internet radio but" | "internet label"
                             if net.screen == Screen::Create && net.players.is_empty() =>
                         {
-                            net.invite.get_or_insert_with(HostInvite::generate);
+                            net.invite = Some(
+                                net.cached_invite
+                                    .get_or_insert_with(HostInvite::generate)
+                                    .clone(),
+                            );
                         }
                         "LAN radio but" | "lan label"
                             if net.screen == Screen::Create && net.players.is_empty() =>
                         {
                             net.invite = None;
+                            net.copied_endpoint = false;
+                        }
+                        "regenerate invite" if net.host && net.invite.is_some() => {
+                            let mut invite = net.invite.clone().unwrap();
+                            invite.regenerate_code();
+                            let live = !net.players.is_empty();
+                            if live {
+                                if let Some(service) = &net.service {
+                                    if let Err(error) =
+                                        service.send(service::Command::Regenerate(invite.code))
+                                    {
+                                        net.error = Some(error);
+                                        continue;
+                                    }
+                                }
+                            }
+                            net.cached_invite = Some(invite.clone());
+                            net.invite = Some(invite.clone());
+                            net.publication = if live {
+                                Some(Publication::Publishing(invite.code))
+                            } else {
+                                None
+                            };
                             net.copied_endpoint = false;
                         }
                         "Help button" => net.help = true,
@@ -289,17 +351,78 @@ pub(super) fn input(
                         _ => {
                             let key = if name.starts_with('p') { &name } else { &owner };
                             if let Some(slot) = key.get(1..2).and_then(|n| n.parse::<usize>().ok())
-                                && slot == net.local
+                                && (slot == net.local
+                                    || (net.host
+                                        && (net.computer_slot(slot)
+                                            || !net
+                                                .players
+                                                .iter()
+                                                .any(|p| p.slot as usize == slot))))
                             {
-                                if key.ends_with("ready checkbox") {
+                                if key.ends_with("bot name") || key.ends_with("bot img") {
+                                    let player =
+                                        net.players.iter().find(|p| p.slot as usize == slot);
+                                    let index = player.and_then(|p| {
+                                        battle.library.iter().position(|e| {
+                                            e.robot.name == p.bot_name && e.team == p.team
+                                        })
+                                    });
+                                    if let Some(index) = index {
+                                        let entry = &battle.library[index];
+                                        match crate::editor::controls::load(
+                                            &mut editor,
+                                            &entry.path,
+                                        ) {
+                                            Ok(()) => {
+                                                editor.team_slot = None;
+                                                editor.team_root = None;
+                                                editor.return_page = Page::Multiplayer;
+                                                editor.mode = crate::editor::Mode::Overview;
+                                                editor.dialog = None;
+                                                net.editing = Some((slot, index));
+                                                net.send(Request::Ready(false));
+                                                nav.back = Page::Multiplayer;
+                                                nav.page = Page::Workshop;
+                                            }
+                                            Err(error) => net.error = Some(error),
+                                        }
+                                    }
+                                } else if key.ends_with("eject button")
+                                    && net.host
+                                    && net.computer_slot(slot)
+                                {
+                                    net.send(Request::RemoveComputer(slot as u8));
+                                } else if key.ends_with("computer player button") && net.host {
+                                    net.picker_slot = Some(slot);
+                                    net.picker = true;
+                                    net.picker_bot = battle.library.iter().position(|e| {
+                                        net.settings
+                                            .weight
+                                            .is_none_or(|w| e.robot.weight_class == w as u32)
+                                    });
+                                    net.picker_team = net
+                                        .picker_bot
+                                        .and_then(|i| battle.library.get(i))
+                                        .map_or_else(String::new, |e| e.team_key.clone());
+                                } else if key.ends_with("ready checkbox") {
                                     net.toggle_ready();
                                 } else if key.ends_with("change robot button")
-                                    || key.ends_with("bot img")
+                                    || key.ends_with("team name")
                                 {
                                     net.picker = true;
-                                    net.picker_bot = net.selected;
+                                    net.picker_slot = (slot != net.local).then_some(slot);
+                                    net.picker_bot = net
+                                        .players
+                                        .iter()
+                                        .find(|p| p.slot as usize == slot)
+                                        .and_then(|p| {
+                                            battle.library.iter().position(|e| {
+                                                e.robot.name == p.bot_name && e.team == p.team
+                                            })
+                                        })
+                                        .or(net.selected);
                                     net.picker_team = net
-                                        .selected
+                                        .picker_bot
                                         .and_then(|i| battle.library.get(i))
                                         .map_or_else(String::new, |e| e.team_key.clone());
                                 }
@@ -329,7 +452,12 @@ fn value(n: &mut Multiplayer, b: &battle::Session, state: &mut State, key: &str,
         "server name textbox" => {
             n.settings.name = v[..v.floor_char_boundary(96.min(v.len()))].into()
         }
-        "screen name" => n.name = v[..v.floor_char_boundary(64.min(v.len()))].into(),
+        "screen name" => {
+            n.name = v[..v.floor_char_boundary(64.min(v.len()))].into();
+            if n.screen == Screen::Lobby && !n.name.trim().is_empty() {
+                n.send(Request::Alias(n.name.trim().into()));
+            }
+        }
         "chat textbox" => n.chat_input = v[..v.floor_char_boundary(256.min(v.len()))].into(),
         "team dropdown" => {
             if let Some((team, _)) = crate::content::robots::teams(&b.library)
@@ -402,6 +530,33 @@ pub(super) fn bind(
                         group.children = vec![button];
                     }
                 }
+                if let Some(lobby) = widget(&assets, "multiplayer/prematch.gib")
+                    && let Some(mut field) = lobby.find("screen name").cloned()
+                {
+                    field
+                        .fields
+                        .insert("Position".into(), vec!["582 0 78 0".into()]);
+                    field
+                        .fields
+                        .insert("Size".into(), vec!["160 0 22 0".into()]);
+                    field.fields.insert("ChildOrder".into(), vec!["100".into()]);
+                    let mut label = invite_text("Nickname", 510, 94, "fg_mcn14");
+                    label.fields.insert("ChildOrder".into(), vec!["100".into()]);
+                    root.children.push(label);
+                    root.children.push(Widget {
+                        kind: "Border".into(),
+                        wrapped: Some(Box::new(field)),
+                        children: vec![],
+                        fields: [
+                            ("Width".into(), vec!["1".into()]),
+                            ("Inner".into(), vec!["0.08 0.1 0.12 1".into()]),
+                            ("Outer".into(), vec!["0.5 0.6 0.65 1".into()]),
+                            ("ChildOrder".into(), vec!["100".into()]),
+                        ]
+                        .into(),
+                    });
+                }
+                state.values.insert("screen name".into(), net.name.clone());
                 text(&mut root, "Internet Label", "Iroh");
                 patch(&mut root, "server listbox", "Columns", "5");
                 state.root = Some(Arc::new(root));
@@ -637,12 +792,18 @@ pub(super) fn bind(
                         text(&mut card, "team name", &p.team);
                         text(&mut card, "bot name", &p.bot_name);
                         visible(&mut card, "spectator [TextBox]", false);
-                        visible(&mut card, "eject button", false);
-                        visible(&mut card, "change robot button", slot == net.local);
+                        visible(&mut card, "eject button", net.host && p.computer);
+                        visible(
+                            &mut card,
+                            "change robot button",
+                            slot == net.local || (net.host && p.computer),
+                        );
                         image(
                             &mut card,
                             "player icon img",
-                            if slot == net.local {
+                            if p.computer {
+                                "multiplayer/computer_player_icon.bmp"
+                            } else if slot == net.local {
                                 "multiplayer/local_player_icon.bmp"
                             } else {
                                 "multiplayer/remote_player_icon.bmp"
@@ -655,6 +816,23 @@ pub(super) fn bind(
                             image(&mut card, "bot img", &key);
                             let _ = bytes;
                         }
+                    }
+                    if slot == net.local || (net.host && p.is_some_and(|p| p.computer)) {
+                        state.lines.push(legacy_ui::Lines {
+                            region: format!("p{slot}/name group"),
+                            points: vec![Vec2::new(0.02, 0.46), Vec2::new(0.98, 0.46)],
+                            color: [0.4, 0.6, 0.7, 0.6],
+                            width: 1.,
+                            dots: false,
+                            dot_size: 0.,
+                            dot_image: None,
+                        });
+                        for name in ["team name", "bot name", "bot img"] {
+                            state.interactive.insert(format!("p{slot}/{name}"));
+                        }
+                    }
+                    if let Some(player) = p {
+                        connection_badge(&mut card, &mut state, &net, player);
                     }
                     rename(&mut card, &format!("p{slot}/"));
                     state
@@ -893,6 +1071,86 @@ fn action_button(
     Some(button)
 }
 
+fn link_quality(rtt: Option<u64>, stale: bool) -> (usize, [f32; 4]) {
+    if stale {
+        return (0, [1., 0.35, 0.25, 1.]);
+    }
+    match rtt {
+        Some(0..=100_000) => (3, [0.3, 0.9, 0.5, 1.]),
+        Some(100_001..=200_000) => (2, [1., 0.78, 0.25, 1.]),
+        Some(_) => (1, [1., 0.4, 0.25, 1.]),
+        None => (0, [0.65, 0.7, 0.73, 1.]),
+    }
+}
+fn connection_badge(card: &mut Widget, state: &mut State, net: &Multiplayer, player: &Player) {
+    let peer = net.peers.get(&player.slot).copied().unwrap_or_default();
+    let local = player.slot as usize == net.local;
+    let (bars, color) = link_quality(peer.rtt, peer.stale);
+    let (caption, color) = if player.computer {
+        ("CPU".into(), [0.6, 0.72, 0.8, 1.])
+    } else if local {
+        ("LOCAL".into(), [0.6, 0.72, 0.8, 1.])
+    } else {
+        (peer.ping(), color)
+    };
+    let path = peer.path_label().filter(|_| !local && !player.computer);
+    let height = if path.is_some() { 25 } else { 13 };
+    card.children.push(Widget {
+        kind: "Rectangle".into(),
+        wrapped: None,
+        children: vec![],
+        fields: [
+            ("Position".into(), vec!["4 0 22 0".into()]),
+            ("Size".into(), vec![format!("47 0 {height} 0")]),
+            ("Filled".into(), vec!["true".into()]),
+            ("FillColor".into(), vec!["0.03 0.06 0.08 0.86".into()]),
+            ("ChildOrder".into(), vec!["99".into()]),
+            ("Visible".into(), vec!["true".into()]),
+        ]
+        .into(),
+    });
+    let mut label = invite_text(&caption, 7, 33, "fg_mcn14");
+    label
+        .fields
+        .insert("Name".into(), vec!["connection ping".into()]);
+    label.fields.insert(
+        "_ForeColor".into(),
+        vec![format!(
+            "{} {} {} {}",
+            color[0], color[1], color[2], color[3]
+        )],
+    );
+    label.fields.insert("ChildOrder".into(), vec!["100".into()]);
+    card.children.push(label);
+    if let Some(path) = path {
+        let mut line = invite_text(path, 7, 45, "fg_mcn14");
+        line.fields
+            .insert("_ForeColor".into(), vec!["0.85 0.9 0.92 1".into()]);
+        line.fields.insert("ChildOrder".into(), vec!["100".into()]);
+        card.children.push(line);
+    }
+    if local || player.computer {
+        return;
+    }
+    for i in 0..3 {
+        state.lines.push(legacy_ui::Lines {
+            region: format!("p{}/player icon img", player.slot),
+            points: vec![
+                Vec2::new(0.65 + i as f32 * 0.13, 0.92),
+                Vec2::new(0.65 + i as f32 * 0.13, 0.76 - i as f32 * 0.16),
+            ],
+            color: if i < bars {
+                color
+            } else {
+                [0.25, 0.3, 0.33, 1.]
+            },
+            width: 2.,
+            dots: false,
+            dot_size: 0.,
+            dot_image: None,
+        });
+    }
+}
 fn invite_text(value: &str, x: u16, baseline: u16, font: &str) -> Widget {
     Widget {
         kind: "Text".into(),
@@ -915,9 +1173,14 @@ fn invite_controls(panel: &mut Widget, assets: &LegacyAssets, net: &Multiplayer,
     panel
         .children
         .push(invite_text("Room code", x, y, "fg_mcn14"));
-    panel
-        .children
-        .push(invite_text(&invite.code.to_string(), x, y + 22, "fg_d18"));
+    let code = invite.code.to_string();
+    panel.children.push(invite_text(&code, x, y + 22, "fg_d18"));
+    if net.host && matches!(net.screen, Screen::Create | Screen::Lobby) {
+        let width = assets.fonts.get("fg_d18").map_or(92., |f| f.measure(&code));
+        panel
+            .children
+            .push(refresh_button(x + width.ceil() as u16 + 2, y + 4));
+    }
     let caption = if net.copied_endpoint {
         "Copied!"
     } else {
@@ -945,4 +1208,37 @@ fn invite_controls(panel: &mut Widget, assets: &LegacyAssets, net: &Multiplayer,
     panel
         .children
         .push(invite_text(status, x, y + 69, "fg_mcn14"));
+}
+fn refresh_button(x: u16, y: u16) -> Widget {
+    let children = ["0.85 0.88 0.89 0.95", "1 1 1 1", "1 0.77 0.40 1"]
+        .into_iter()
+        .map(|tint| Widget {
+            kind: "Image".into(),
+            wrapped: None,
+            children: vec![],
+            fields: [
+                ("_Filename".into(), vec!["multiplayer/refresh.png".into()]),
+                ("_Alpha".into(), vec!["true".into()]),
+                ("_ForeColor".into(), vec![tint.into()]),
+                ("Position".into(), vec!["4 0 3 0".into()]),
+                ("Size".into(), vec!["16 0 16 0".into()]),
+            ]
+            .into(),
+        })
+        .collect();
+    Widget {
+        kind: "Button".into(),
+        wrapped: None,
+        children,
+        fields: [
+            ("Name".into(), vec!["regenerate invite".into()]),
+            ("Position".into(), vec![format!("{x} 0 {y} 0")]),
+            ("Size".into(), vec!["24 0 22 0".into()]),
+            (
+                "StateImage".into(),
+                vec!["0 true 0".into(), "1 true 1".into(), "2 true 2".into()],
+            ),
+        ]
+        .into(),
+    }
 }

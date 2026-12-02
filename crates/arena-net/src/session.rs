@@ -45,6 +45,7 @@ impl Settings {
 pub struct Player {
     pub slot: u8,
     pub alias: String,
+    pub computer: bool,
     pub team: String,
     pub bot_name: String,
     pub digest: Digest,
@@ -123,6 +124,7 @@ pub enum Control {
     Ping(u64),
     Pong(u64),
     Leave(String),
+    Alias(String),
 }
 pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>> {
     let mut data = vec![0; crate::codec::MAX_MESSAGE - 11];
@@ -154,6 +156,9 @@ impl Control {
                         .iter()
                         .any(|(p, v)| p.len() > 256 || v.iter().any(|n| !n.is_finite())) =>
             {
+                return Err(Error::Limit);
+            }
+            Self::Alias(alias) if alias.trim().is_empty() || alias.len() > 64 => {
                 return Err(Error::Limit);
             }
             Self::Select(p) => p.validate()?,

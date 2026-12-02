@@ -3,6 +3,8 @@ mod art;
 mod music;
 pub(crate) use music::WorkshopMusic;
 mod ui;
+mod volume;
+pub(crate) use volume::AudioLevels;
 
 use crate::{
     Options,
@@ -90,7 +92,9 @@ impl Plugin for FrontendPlugin {
             },
             back: Page::Main,
         })
+        .insert_resource(AudioLevels::from(&settings))
         .insert_resource(Draft(settings))
+        .add_observer(volume::change)
         .add_observer(ui::activate)
         .add_systems(
             Startup,
@@ -98,7 +102,8 @@ impl Plugin for FrontendPlugin {
                 .chain()
                 .in_set(FrontendSetup),
         )
-        .add_systems(PreUpdate, (keyboard, synchronize).chain())
+        .add_systems(PreUpdate, (keyboard, synchronize, volume::preview).chain())
+        .add_systems(Update, volume::sync)
         .add_systems(
             Update,
             (

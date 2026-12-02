@@ -3,7 +3,7 @@ pub(crate) mod check;
 pub(crate) mod prediction;
 mod service;
 mod ui;
-mod world;
+pub(crate) mod world;
 use crate::{
     battle,
     frontend::{Navigation, Page},
@@ -72,6 +72,7 @@ pub(crate) struct Multiplayer {
     join_iroh: bool,
     join_input: String,
     invite: Option<HostInvite>,
+    cached_invite: Option<HostInvite>,
     publication: Option<Publication>,
     copied_endpoint: bool,
     pub host: bool,
@@ -89,6 +90,8 @@ pub(crate) struct Multiplayer {
     manifest: Option<Manifest>,
     selected: Option<usize>,
     picker: bool,
+    picker_slot: Option<usize>,
+    editing: Option<(usize, usize)>,
     picker_team: String,
     picker_bot: Option<usize>,
     bots: BTreeMap<Digest, Arc<arena_core::robot::RobotDefinition>>,
@@ -103,6 +106,7 @@ pub(crate) struct Multiplayer {
     chat_input: String,
     revision: u64,
     pub rtt: u64,
+    peers: BTreeMap<u8, service::PeerStatus>,
     pub sent: u64,
     pub received: u64,
     pub inputs: BTreeMap<u8, (Wiring, f64)>,
@@ -124,6 +128,7 @@ impl Default for Multiplayer {
             join_iroh: false,
             join_input: String::new(),
             invite: None,
+            cached_invite: None,
             publication: None,
             copied_endpoint: false,
             host: false,
@@ -148,6 +153,8 @@ impl Default for Multiplayer {
             manifest: None,
             selected: None,
             picker: false,
+            picker_slot: None,
+            editing: None,
             picker_team: String::new(),
             picker_bot: None,
             bots: BTreeMap::new(),
@@ -162,6 +169,7 @@ impl Default for Multiplayer {
             chat_input: String::new(),
             revision: 0,
             rtt: 0,
+            peers: BTreeMap::new(),
             sent: 0,
             received: 0,
             inputs: BTreeMap::new(),
@@ -175,6 +183,25 @@ impl Default for Multiplayer {
     }
 }
 impl Multiplayer {
+    pub(super) fn link_summary(&self) -> String {
+        let peers: Vec<_> = self
+            .peers
+            .iter()
+            .filter_map(|(slot, info)| {
+                let path = info.path_label()?;
+                Some(if self.host && self.peers.len() > 1 {
+                    format!("P{} {} {}", slot + 1, info.ping(), path)
+                } else {
+                    format!("{} {}", info.ping(), path)
+                })
+            })
+            .collect();
+        if peers.is_empty() {
+            format!("{} ms", self.rtt / 1000)
+        } else {
+            peers.join(" | ")
+        }
+    }
     fn local_ready(&self) -> bool {
         self.pending_ready.map_or_else(
             || {
@@ -255,7 +282,12 @@ impl Multiplayer {
         Ok(Request::Select(
             Player {
                 slot: self.local as u8,
-                alias: self.name.clone(),
+                computer: false,
+                alias: if self.name.trim().is_empty() {
+                    "Player".into()
+                } else {
+                    self.name.trim().into()
+                },
                 team: e.team.clone(),
                 bot_name: e.robot.name.clone(),
                 digest,
@@ -264,6 +296,44 @@ impl Multiplayer {
             },
             bytes,
         ))
+    }
+    fn choose_computer(
+        &mut self,
+        battle: &battle::Session,
+        slot: usize,
+        index: usize,
+    ) -> Result<(), String> {
+        let entry = battle.library.get(index).ok_or("Choose a robot")?;
+        validate_bot(&entry.robot)?;
+        if self
+            .settings
+            .weight
+            .is_some_and(|w| entry.robot.weight_class != w as u32)
+        {
+            return Err("Wrong weight class".into());
+        }
+        let bytes = ra2_formats::bot::encode(&entry.robot)?;
+        let digest = *blake3::hash(&bytes).as_bytes();
+        self.bots.insert(digest, entry.robot.clone());
+        self.send(Request::Computer(
+            Player {
+                slot: slot as u8,
+                computer: true,
+                alias: format!("CPU {}", slot + 1),
+                team: entry.team.clone(),
+                bot_name: entry.robot.name.clone(),
+                digest,
+                size: bytes.len() as u32,
+                ready: true,
+            },
+            bytes,
+        ));
+        Ok(())
+    }
+    pub(crate) fn computer_slot(&self, slot: usize) -> bool {
+        self.players
+            .iter()
+            .any(|p| p.slot as usize == slot && p.computer)
     }
     fn refresh_servers(&mut self, started: Duration) {
         self.server_list.clear();
@@ -322,6 +392,7 @@ impl Multiplayer {
         self.publication = None;
         self.copied_endpoint = false;
         self.players.clear();
+        self.peers.clear();
         self.start_available = false;
         self.pending_ready = None;
         self.screen = Screen::Browse;
@@ -488,6 +559,10 @@ fn poll(
         Page::Multiplayer | Page::Match | Page::Pause | Page::Results
     ) || nav.page == Page::Settings
         && matches!(nav.back, Page::Multiplayer | Page::Match | Page::Pause);
+    let staying = staying
+        || (net.editing.is_some()
+            && (nav.page == Page::Workshop
+                || (nav.page == Page::Settings && nav.back == Page::Workshop)));
     if !staying && net.service.is_some() {
         net.disconnect();
         s.network = false;
@@ -540,12 +615,18 @@ fn poll(
                         "Room code {previous} was already in use. Your new code is {code}."
                     ));
                 }
+                net.cached_invite = net.invite.clone().or(net.cached_invite.clone());
                 net.publication = Some(p);
                 net.revision += 1;
             }
             service::Event::Input(slot, w) => {
                 net.inputs.insert(slot, (w, time.elapsed_secs_f64()));
             }
+            service::Event::Peers(peers) if peers != net.peers => {
+                net.peers = peers;
+                net.revision += 1;
+            }
+            service::Event::Peers(_) => {}
             service::Event::Stats(rtt, sent, received) => {
                 net.rtt = rtt;
                 net.sent = sent;
@@ -564,6 +645,10 @@ fn poll(
                     }
                     Notice::Connected(slot) => {
                         net.local = slot as usize;
+                        let alias = net.name.trim().to_owned();
+                        if !alias.is_empty() {
+                            net.send(Request::Alias(alias));
+                        }
                         net.status = "Connected".into();
                         if let Some(index) = net.selected {
                             if let Err(e) = net.choose(&s, index) {
@@ -673,6 +758,7 @@ mod readiness_tests {
             }),
             players: vec![Player {
                 slot: 0,
+                computer: false,
                 alias: "Host".into(),
                 team: "Team".into(),
                 bot_name: "Bot".into(),

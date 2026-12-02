@@ -3,11 +3,12 @@
 use arena_net::{lobby::Manifest, session::*, *};
 use arena_net_io::{
     ip::Connection,
-    native::{HostInvite, JoinTarget, NativeGame, Publication},
+    native::{HostInvite, IrohPath, JoinTarget, NativeGame, Publication},
     session::{Node, Notice, Request},
     udp::{Advertisement, Discovery},
 };
 use std::{
+    collections::BTreeMap,
     net::{Ipv4Addr, SocketAddr},
     sync::mpsc,
     thread,
@@ -21,13 +22,55 @@ pub enum Command {
     Search(u64),
     Game(Request),
     Stop,
+    Regenerate(arena_net_io::native::RoomCode),
 }
-pub enum Event {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct PeerStatus {
+    pub rtt: Option<u64>,
+    pub stale: bool,
+    pub path: Option<IrohPath>,
+}
+impl PeerStatus {
+    pub fn path_label(self) -> Option<&'static str> {
+        self.path.map(|p| match p {
+            IrohPath::Pending => "PATH ...",
+            IrohPath::Direct => "DIRECT",
+            IrohPath::Relay => "RELAY",
+        })
+    }
+    pub fn ping(self) -> String {
+        if self.stale {
+            return "...".into();
+        }
+        self.rtt
+            .map_or_else(|| "-- ms".into(), |us| format!("{} ms", us.div_ceil(1000)))
+    }
+}
+pub(super) fn peer_status(
+    latencies: Vec<(u8, Option<u64>, bool)>,
+    path: impl Fn(PeerId) -> Option<IrohPath>,
+) -> BTreeMap<u8, PeerStatus> {
+    latencies
+        .into_iter()
+        .map(|(slot, rtt, stale)| {
+            (
+                slot,
+                PeerStatus {
+                    rtt,
+                    stale,
+                    path: path(PeerId(slot.into())),
+                },
+            )
+        })
+        .collect()
+}
+pub(super) enum Event {
     Game(Notice),
     Found(SocketAddr, Advertisement),
     SearchFinished(u64, Option<String>),
     Input(u8, Wiring),
     Stats(u64, u64, u64),
+    Peers(BTreeMap<u8, PeerStatus>),
     Error(String),
     Publication(Publication),
 }
@@ -154,6 +197,10 @@ impl Service {
                                 .as_mut()
                                 .ok_or(Error::Phase)
                                 .and_then(|c| c.node().request(r)),
+                            Command::Regenerate(code) => match &mut connection {
+                                Some(Game::Iroh(game)) => game.regenerate_code(code),
+                                _ => Err(Error::Phase),
+                            },
                             Command::Stop => {
                                 if let Some(c) = &mut connection {
                                     let _ = c.node().request(Request::Leave);
@@ -224,6 +271,11 @@ impl Service {
                                 node.links.values().map(|l| l.sent_bytes).sum(),
                                 node.links.values().map(|l| l.received_bytes).sum(),
                             ));
+                            let peers = peer_status(node.peer_latencies(now), |peer| match &*c {
+                                Game::Ip(_) => None,
+                                Game::Iroh(game) => Some(game.selected_path(peer)),
+                            });
+                            let _ = out.try_send(Event::Peers(peers));
                         }
                     }
                     if stop {

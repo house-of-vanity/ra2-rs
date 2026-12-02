@@ -72,7 +72,11 @@ pub(crate) fn project(
     network: Res<crate::multiplayer::Multiplayer>,
     prediction: Res<crate::multiplayer::prediction::Stats>,
 ) {
-    ui.floating_text.clear();
+    ui.floating_text.retain(|label| {
+        nav.page == Page::Workshop
+            && editor.mode == crate::editor::Mode::Components
+            && label.region == "3d component placeholder"
+    });
     let overstep = fixed.overstep().as_secs_f32().min(crate::STEP as f32);
     if nav.page == Page::Match
         && let Some(session) = battle
@@ -108,8 +112,8 @@ pub(crate) fn project(
                 point: Vec2::new(0.02, 0.71),
                 offset: Vec2::ZERO,
                 text: format!(
-                    "NET {} ms | tick {}\nRX {} KiB  TX {} KiB{}",
-                    network.rtt / 1000,
+                    "NET {} | tick {}\nRX {} KiB  TX {} KiB{}",
+                    network.link_summary(),
                     network.last_frame_tick.max(network.tick),
                     network.received / 1024,
                     network.sent / 1024,

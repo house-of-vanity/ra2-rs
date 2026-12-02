@@ -1,6 +1,6 @@
 //! One looping original menu track. No external player or original executable.
 use super::{Navigation, Page, art::MenuAssets};
-use crate::{Options, settings::EngineSettings};
+use crate::{Options, frontend::AudioLevels};
 use bevy::{
     audio::{AudioSinkPlayback, Volume},
     prelude::*,
@@ -16,7 +16,7 @@ pub fn setup(
     mut audio: ResMut<Assets<AudioSource>>,
     assets: Res<MenuAssets>,
     options: Res<Options>,
-    settings: Res<EngineSettings>,
+    levels: Res<AudioLevels>,
     nav: Res<Navigation>,
 ) {
     for (relative, workshop) in [
@@ -35,7 +35,7 @@ pub fn setup(
                     AudioPlayer::new(handle),
                     PlaybackSettings {
                         paused: workshop != in_workshop,
-                        volume: Volume::Linear(settings.music_volume as f32 / 100.0),
+                        volume: Volume::Linear(levels.music),
                         ..PlaybackSettings::LOOP
                     },
                 ));
@@ -54,7 +54,7 @@ pub fn setup(
 #[allow(clippy::type_complexity, reason = "Two distinct UI music channels")]
 pub fn synchronize(
     nav: Res<Navigation>,
-    settings: Res<EngineSettings>,
+    levels: Res<AudioLevels>,
     mut sinks: Query<
         (&mut AudioSink, Option<&WorkshopMusic>),
         Or<(With<MenuMusic>, With<WorkshopMusic>)>,
@@ -66,7 +66,7 @@ pub fn synchronize(
         let in_match = matches!(nav.page, Page::Match | Page::Results | Page::Pause)
             || (nav.page == Page::Settings && matches!(nav.back, Page::Match | Page::Pause));
         let playing = !in_match && workshop.is_some() == in_workshop;
-        sink.set_volume(Volume::Linear(settings.music_volume as f32 / 100.0));
+        sink.set_volume(Volume::Linear(levels.music));
         if playing && sink.is_paused() {
             sink.play();
         }

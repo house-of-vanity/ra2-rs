@@ -288,7 +288,7 @@ pub(crate) struct AuthoritativeInputs {
     pub peers: BTreeMap<u8, PeerInput>,
 }
 #[allow(clippy::too_many_arguments)]
-pub(super) fn controls(
+pub(crate) fn controls(
     net: Res<Multiplayer>,
     mut s: ResMut<battle::Session>,
     nav: Res<Navigation>,
@@ -322,6 +322,9 @@ pub(super) fn controls(
             let samples =
                 crate::editor::controls::samples(doc, &keys, nav.page == Page::Match && r.running);
             r.commands = r.controls.evaluate(doc, &samples);
+            continue;
+        }
+        if net.computer_slot(slot) {
             continue;
         }
         if !playing {

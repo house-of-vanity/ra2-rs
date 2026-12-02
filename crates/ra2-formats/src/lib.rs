@@ -129,13 +129,22 @@ fn geometry(value: u32) -> CollisionGeometry {
 }
 
 fn properties(text: &str) -> std::collections::BTreeMap<String, String> {
-    text.lines()
-        .flat_map(|l| l.split(','))
-        .filter_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            Some((key.trim().to_ascii_lowercase(), value.trim().to_string()))
-        })
-        .collect()
+    let mut fields = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let mut attachment_list = false;
+        for token in line.split(',').map(str::trim) {
+            if let Some((key, value)) = token.split_once('=') {
+                let key = key.trim().to_ascii_lowercase();
+                attachment_list = key == "attach";
+                fields.insert(key, value.trim().to_owned());
+            } else if attachment_list && !token.is_empty() {
+                let value = fields.get_mut("attach").unwrap();
+                value.push_str(", ");
+                value.push_str(token);
+            }
+        }
+    }
+    fields
 }
 
 pub mod armor;

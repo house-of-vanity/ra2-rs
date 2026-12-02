@@ -6,6 +6,15 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+// Keep saved linear percentages compatible with earlier settings files.
+// Equal slider travel gives finer gain changes near silence.
+pub(crate) fn volume_gain_percent(position: f32) -> f32 {
+    ((10f32.powf(position.clamp(0., 100.) / 50.) - 1.) * (100. / 99.)).min(100.)
+}
+pub(crate) fn volume_position(gain_percent: f32) -> f32 {
+    ((1. + 0.99 * gain_percent).log10() * 50.).round()
+}
+
 #[derive(Resource, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineSettings {
@@ -16,7 +25,9 @@ pub struct EngineSettings {
     pub msaa: u32,
     pub shadows: bool,
     pub diagnostics: bool,
-    pub music_volume: u32,
+    // Linear gain in percent. Older RON files store whole percentages.
+    pub music_volume: f32,
+    pub game_volume: f32,
 }
 impl Default for EngineSettings {
     fn default() -> Self {
@@ -28,7 +39,8 @@ impl Default for EngineSettings {
             msaa: 4,
             shadows: true,
             diagnostics: true,
-            music_volume: 50,
+            music_volume: volume_gain_percent(30.),
+            game_volume: volume_gain_percent(30.),
         }
     }
 }
@@ -42,8 +54,12 @@ impl EngineSettings {
         {
             return Err("Invalid window resolution".into());
         }
-        if ![1, 2, 4, 8].contains(&self.msaa) || self.music_volume > 100 {
-            return Err("Invalid MSAA or music volume".into());
+        if ![1, 2, 4, 8].contains(&self.msaa)
+            || ![self.music_volume, self.game_volume]
+                .into_iter()
+                .all(|v| (0.0..=100.0).contains(&v))
+        {
+            return Err("Invalid MSAA or audio volume".into());
         }
         Ok(())
     }
@@ -159,12 +175,24 @@ mod tests {
         let s = EngineSettings {
             fullscreen: true,
             msaa: 8,
-            music_volume: 0,
+            music_volume: 0.,
             ..default()
         };
         let restored: EngineSettings = ron::from_str(&ron::to_string(&s).unwrap()).unwrap();
         assert_eq!(s, restored);
         assert!(restored.validate().is_ok());
+        let legacy: EngineSettings = ron::from_str("(version:1,music_volume:35)").unwrap();
+        assert_eq!(volume_position(legacy.game_volume), 30.);
+        assert_eq!(volume_position(EngineSettings::default().music_volume), 30.);
+        assert_eq!(legacy.music_volume, 35.);
+        assert!(
+            EngineSettings {
+                game_volume: 101.,
+                ..default()
+            }
+            .validate()
+            .is_err()
+        );
         assert!(
             EngineSettings {
                 version: 2,
@@ -191,7 +219,7 @@ mod tests {
         );
         assert!(
             EngineSettings {
-                music_volume: 101,
+                music_volume: 101.,
                 ..default()
             }
             .validate()

@@ -23,6 +23,7 @@ struct Harness {
     frames: u64,
     search: Option<(u64, u64)>,
     search_labels: Vec<String>,
+    first_invite: Option<HostInvite>,
     stage: u32,
     wait: u32,
     release: Option<Entity>,
@@ -87,6 +88,7 @@ fn setup(world: &mut World) {
         .request(Request::Select(
             Player {
                 slot: 1,
+                computer: false,
                 alias: "Remote".into(),
                 team: "Варяг".into(),
                 bot_name: robot.name.clone(),
@@ -144,6 +146,7 @@ fn setup(world: &mut World) {
         frames: 0,
         search: None,
         search_labels: Vec::new(),
+        first_invite: None,
         stage: 0,
         wait: 0,
         release: None,
@@ -209,6 +212,14 @@ fn tick(world: &mut World) {
     }
     h.host.pump(now, &mut h.wire).unwrap();
     h.client.pump(now, &mut h.wire).unwrap();
+    if h.frames.is_multiple_of(30) {
+        let _ = h
+            .events
+            .try_send(service::Event::Peers(service::peer_status(
+                h.host.peer_latencies(now),
+                |_| Some(arena_net_io::native::IrohPath::Direct),
+            )));
+    }
     for n in h.host.notices.drain(..) {
         let _ = h.events.try_send(service::Event::Game(n));
     }
@@ -556,6 +567,15 @@ fn inspect(world: &mut World) {
                         && !hit.rect.intersect(hit.clip).is_empty())
             );
             shot(world, &h, "iroh-create");
+            h.first_invite = world.resource::<Multiplayer>().invite.clone();
+            click(world, &mut h, "regenerate invite");
+            h.stage = 116;
+        }
+        116 => {
+            let current = world.resource::<Multiplayer>().invite.as_ref().unwrap();
+            let previous = h.first_invite.take().unwrap();
+            assert_ne!(current.code, previous.code);
+            assert_eq!(current.endpoint_id(), previous.endpoint_id());
             click(world, &mut h, "LAN radio but");
             h.stage = 103;
         }
@@ -612,6 +632,35 @@ fn inspect(world: &mut World) {
             }
             check_ready(world, 1, false);
             h.client.request(Request::Ready(true)).unwrap();
+            click(world, &mut h, "p0/team name");
+            h.stage = 121;
+        }
+        121 => {
+            assert!(!world.resource::<Multiplayer>().picker);
+            click(world, &mut h, "p0/team name");
+            h.stage = 122;
+        }
+        122 => {
+            assert!(world.resource::<Multiplayer>().picker);
+            click(world, &mut h, "cancel button");
+            h.stage = 123;
+        }
+        123 => {
+            click(world, &mut h, "p0/bot name");
+            h.stage = 124;
+        }
+        124 => {
+            assert_eq!(world.resource::<Navigation>().page, Page::Multiplayer);
+            click(world, &mut h, "p0/bot name");
+            h.stage = 125;
+        }
+        125 => {
+            assert_eq!(world.resource::<Navigation>().page, Page::Workshop);
+            click(world, &mut h, "back button");
+            h.stage = 126;
+        }
+        126 => {
+            assert_eq!(world.resource::<Navigation>().page, Page::Multiplayer);
             click(world, &mut h, "p0/ready checkbox");
             h.stage = 5;
         }

@@ -191,18 +191,31 @@ pub(super) async fn publish(
     endpoint: Endpoint,
     mut code: RoomCode,
     events: Signals,
+    mut codes: tokio::sync::watch::Receiver<RoomCode>,
 ) {
     let mut addresses = endpoint.watch_addr();
     let mut dht = None;
     let mut last = None;
     loop {
+        let requested = *codes.borrow();
         if dht.is_none() {
             dht = directory.open().await.ok();
         }
         let addr = addresses.get();
-        let result = match &dht {
-            Some(dht) => put(dht, code, &addr).await,
-            None => Put::Retry,
+        let publication = async {
+            match &dht {
+                Some(dht) => put(dht, code, &addr).await,
+                None => Put::Retry,
+            }
+        };
+        let result = tokio::select! {
+            result = publication => result,
+            changed = codes.changed() => {
+                if changed.is_err() { return; }
+                code = *codes.borrow_and_update();
+                last = None;
+                continue;
+            }
         };
         let (status, delay) = match result {
             Put::Stored => (Publication::Ready(code), REFRESH),
@@ -213,13 +226,22 @@ pub(super) async fn publish(
             Put::Retry => (Publication::Retrying(code), Duration::from_secs(5)),
         };
         if last != Some(status) {
-            if events.send(Signal::Publication(status)).await.is_err() {
+            if events
+                .send(Signal::Publication(requested, status))
+                .await
+                .is_err()
+            {
                 return;
             }
             last = Some(status);
         }
         tokio::select! {
             _ = sleep(delay) => {}
+            changed = codes.changed() => {
+                if changed.is_err() { return; }
+                code = *codes.borrow_and_update();
+                last = None;
+            }
             changed = addresses.updated() => if changed.is_err() { return; }
         }
     }

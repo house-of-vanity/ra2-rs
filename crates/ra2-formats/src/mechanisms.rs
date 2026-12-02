@@ -76,7 +76,10 @@ pub fn build(
                 .unwrap_or_else(|| {
                     if socket
                         .and_then(|a| a.properties.get("attach"))
-                        .is_some_and(|s| s.to_ascii_lowercase().ends_with("_m"))
+                        .is_some_and(|s| {
+                            s.split(',')
+                                .any(|kind| kind.trim().to_ascii_lowercase().ends_with("_m"))
+                        })
                     {
                         defs[p].value("attaching").to_string()
                     } else {

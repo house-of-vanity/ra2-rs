@@ -80,7 +80,14 @@ fn play(
     mut bank: ResMut<Bank>,
     mut assets: ResMut<Assets<crate::ui_sound::Pcm>>,
     catalog: Res<crate::editor::catalog::Catalog>,
-    voices: Query<Entity, With<BattleVoice>>,
+    mut voices: Query<
+        (
+            Entity,
+            Option<&mut AudioSink>,
+            Option<&mut SpatialAudioSink>,
+        ),
+        (With<BattleVoice>, Without<LoopVoice>),
+    >,
     mut motors: Query<(
         Entity,
         &LoopVoice,
@@ -91,9 +98,20 @@ fn play(
     poses: Query<&Transform, (With<RobotBody>, Without<LoopVoice>)>,
     nav: Res<Navigation>,
     intro_voices: Query<Entity, With<IntroVoice>>,
-    preferences: Res<crate::settings::EngineSettings>,
+    levels: Res<crate::frontend::AudioLevels>,
     mut network: ResMut<crate::multiplayer::Multiplayer>,
 ) {
+    let game_volume = levels.game;
+    if levels.is_changed() {
+        for (_, plain, spatial) in &mut voices {
+            if let Some(mut sink) = plain {
+                sink.set_volume(Volume::Linear(0.7 * game_volume));
+            }
+            if let Some(mut sink) = spatial {
+                sink.set_volume(Volume::Linear(0.7 * game_volume));
+            }
+        }
+    }
     let audible = matches!(nav.page, Page::Match | Page::Results);
     let running = nav.page == Page::Match && matches!(session.phase, Phase::Playing);
     let intro = matches!(session.phase, Phase::Introduction(_));
@@ -107,13 +125,12 @@ fn play(
             * ((session.presentation.duration - age) / session.presentation.fade_out.max(0.01))
                 .clamp(0., 1.)
             * 0.2
-            * preferences.music_volume as f32
-            / 100.
+            * levels.music
     } else {
         0.
     };
     if !audible {
-        for e in &voices {
+        for (e, _, _) in &voices {
             commands.entity(e).despawn();
         }
         session.sound_events.clear();
@@ -241,10 +258,10 @@ fn play(
                 if motor.1 == usize::MAX - 1 {
                     intro_volume
                 } else {
-                    0.08
+                    0.08 * game_volume
                 }
             } else {
-                0.3
+                0.3 * game_volume
             });
             if let Some(mut sink) = spatial {
                 sink.set_volume(volume);
@@ -273,10 +290,10 @@ fn play(
                         if part == usize::MAX - 1 {
                             intro_volume
                         } else {
-                            0.08
+                            0.08 * game_volume
                         }
                     } else {
-                        0.3
+                        0.3 * game_volume
                     },
                 ),
             ));
@@ -304,7 +321,7 @@ fn play(
                         && !path.ends_with("match_countdown.wav")
                         && !path.ends_with("immobile_countdown.wav"),
                     false,
-                    0.7,
+                    0.7 * game_volume,
                 ),
             ));
             if intro {

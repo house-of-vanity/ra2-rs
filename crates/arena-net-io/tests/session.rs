@@ -13,6 +13,7 @@ fn settings() -> Settings {
 fn player(slot: u8) -> Player {
     Player {
         slot,
+        computer: false,
         alias: format!("P{slot}"),
         team: "Custom team".into(),
         bot_name: format!("BOT{slot}"),
@@ -243,4 +244,97 @@ fn input_generation_accepts_restarted_sequences_and_rejects_late_or_future_pulse
         host.pump(t * 10_000, &mut wire).unwrap();
     }
     assert_eq!(host.inputs[&1].sequence, 2);
+}
+
+#[test]
+fn host_computers_fill_slots_without_network_load_acknowledgements() {
+    let mut host = Node::new(HOST, settings()).unwrap();
+    host.request(Request::Select(player(0), vec![1; 100]))
+        .unwrap();
+    for slot in 1..3 {
+        host.request(Request::Computer(player(slot), vec![slot; 100]))
+            .unwrap();
+        assert!(host.players[&slot].computer && host.players[&slot].ready);
+    }
+    host.request(Request::Ready(true)).unwrap();
+    assert!(host.can_start());
+    assert!(
+        host.request(Request::Computer(player(0), vec![2; 100]))
+            .is_err()
+    );
+    host.request(Request::RemoveComputer(2)).unwrap();
+    assert!(!host.can_start());
+    host.request(Request::Computer(player(2), vec![2; 100]))
+        .unwrap();
+    host.request(Request::Start).unwrap();
+    host.request(Request::Loaded(host.epoch)).unwrap();
+    assert_eq!(host.stage, Stage::Playing);
+    host.request(Request::ReturnLobby).unwrap();
+    assert!(host.players[&1].ready && host.players[&1].computer);
+    assert!(host.players[&2].ready && host.players[&2].computer);
+}
+
+#[test]
+fn renamed_peers_chat_under_the_server_alias_and_computers_reach_clients() {
+    let mut wire = VirtualWire::new(NetworkProfile::ideal(), 72);
+    let mut host = Node::new(HOST, settings()).unwrap();
+    let mut client = Node::new(PeerId(1), settings()).unwrap();
+    host.add_peer(PeerId(1), SessionId(1), 0).unwrap();
+    client.add_peer(HOST, SessionId(1), 0).unwrap();
+    host.request(Request::Select(player(0), vec![0; 100]))
+        .unwrap();
+    client
+        .request(Request::Select(player(1), vec![1; 100]))
+        .unwrap();
+    host.request(Request::Computer(player(2), vec![2; 100]))
+        .unwrap();
+    assert!(
+        client
+            .request(Request::Computer(player(3), vec![3; 100]))
+            .is_err()
+    );
+    for t in 1..300 {
+        host.pump(t * 10000, &mut wire).unwrap();
+        client.pump(t * 10000, &mut wire).unwrap();
+    }
+    assert!(client.players[&2].computer);
+    assert!(client.bots.contains_key(&host.players[&2].digest));
+    client.request(Request::Ready(true)).unwrap();
+    client.request(Request::Alias("Новое имя".into())).unwrap();
+    client.request(Request::Chat("hello".into())).unwrap();
+    host.request(Request::Alias("Host name".into())).unwrap();
+    host.request(Request::Ready(true)).unwrap();
+    for t in 300..600 {
+        host.pump(t * 10000, &mut wire).unwrap();
+        client.pump(t * 10000, &mut wire).unwrap();
+    }
+    assert_eq!(host.players[&1].alias, "Новое имя");
+    assert!(host.players[&1].ready);
+    assert!(host.notices.iter().any(
+        |n| matches!(n, Notice::Chat(alias, text) if alias == "Новое имя" && text == "hello")
+    ));
+    assert!(client.notices.iter().any(
+        |n| matches!(n, Notice::Chat(alias, text) if alias == "Новое имя" && text == "hello")
+    ));
+    assert!(host.can_start());
+    host.request(Request::Start).unwrap();
+    for t in 600..650 {
+        host.pump(t * 10000, &mut wire).unwrap();
+        client.pump(t * 10000, &mut wire).unwrap();
+    }
+    host.request(Request::Loaded(host.epoch)).unwrap();
+    assert_eq!(host.stage, Stage::Loading);
+    client.request(Request::Loaded(client.epoch)).unwrap();
+    for t in 650..700 {
+        host.pump(t * 10000, &mut wire).unwrap();
+        client.pump(t * 10000, &mut wire).unwrap();
+    }
+    assert_eq!(host.stage, Stage::Playing);
+    assert_eq!(client.stage, Stage::Playing);
+    let peers = host.peer_latencies(7_000_000);
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].0, 1);
+    assert!(peers[0].1.is_some() && !peers[0].2);
+    assert!(host.peer_latencies(12_000_000)[0].2);
+    assert!(client.peer_rtt_us.contains_key(&0));
 }

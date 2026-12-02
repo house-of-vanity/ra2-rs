@@ -93,6 +93,10 @@ impl State {
 }
 #[derive(Clone, Debug)]
 pub enum UiEvent {
+    DoubleMiddle {
+        name: String,
+        point: Vec2,
+    },
     Submit(String),
     Move {
         name: String,
@@ -107,6 +111,7 @@ pub enum UiEvent {
         name: String,
         owner: String,
         point: Vec2,
+        double: bool,
     },
     Value {
         name: String,

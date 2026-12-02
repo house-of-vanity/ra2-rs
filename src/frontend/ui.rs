@@ -33,7 +33,7 @@ pub enum Field {
     Msaa,
     Shadows,
     Diagnostics,
-    Volume,
+    Audio(super::volume::Channel),
 }
 #[derive(Component)]
 pub(super) struct ValueText(Field);
@@ -301,7 +301,7 @@ pub(super) fn setup(mut commands: Commands, assets: Res<MenuAssets>) {
             Node {
                 position_type: PositionType::Absolute,
                 width: px(680),
-                height: px(540),
+                height: px(590),
                 padding: UiRect::all(px(24)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(10),
@@ -334,7 +334,8 @@ pub(super) fn setup(mut commands: Commands, assets: Res<MenuAssets>) {
         (Field::Msaa, "Anti-aliasing"),
         (Field::Shadows, "Shadows"),
         (Field::Diagnostics, "Performance overlay"),
-        (Field::Volume, "Menu music volume"),
+        (Field::Audio(super::volume::Channel::Music), "Music volume"),
+        (Field::Audio(super::volume::Channel::Game), "Game volume"),
     ] {
         let row = commands
             .spawn((
@@ -367,6 +368,12 @@ pub(super) fn setup(mut commands: Commands, assets: Res<MenuAssets>) {
                 ChildOf(row),
             ))
             .id();
+        if let Field::Audio(channel) = field {
+            super::volume::spawn(&mut commands, values, channel);
+            let value = text(&mut commands, values, "", 15., Color::WHITE);
+            commands.entity(value).insert(ValueText(field));
+            continue;
+        }
         button(
             &mut commands,
             values,
@@ -489,10 +496,10 @@ pub(super) fn resize(
     }
     for (mut node, mut transform) in &mut panels {
         node.left = px((size.x - 680.0) / 2.0);
-        node.top = px((size.y - 540.0) / 2.0);
+        node.top = px((size.y - 590.0) / 2.0);
         transform.scale = Vec2::splat(
             ((size.x - 24.0) / 680.0)
-                .min((size.y - 24.0) / 540.0)
+                .min((size.y - 24.0) / 590.0)
                 .min(1.0),
         );
     }
@@ -539,10 +546,7 @@ pub(super) fn change(settings: &mut EngineSettings, field: Field, direction: i32
         Field::Msaa => settings.msaa = cycle(settings.msaa, &[1, 2, 4, 8], direction),
         Field::Shadows => settings.shadows = !settings.shadows,
         Field::Diagnostics => settings.diagnostics = !settings.diagnostics,
-        Field::Volume => {
-            settings.music_volume =
-                (settings.music_volume as i32 + direction * 10).clamp(0, 100) as u32
-        }
+        Field::Audio(_) => {}
     }
 }
 
@@ -713,7 +717,7 @@ pub(super) fn refresh(
                         format!("MSAA {}x", draft.0.msaa)
                     }
                 }
-                Field::Volume => format!("{}%", draft.0.music_volume),
+                Field::Audio(channel) => format!("{:.0}%", channel.position(&draft.0)),
             };
         }
     }
@@ -788,19 +792,13 @@ mod tests {
         assert_eq!(draft.0, saved);
     }
     #[test]
-    fn fullscreen_keeps_window_size_and_volume_stays_bounded() {
+    fn fullscreen_keeps_window_size() {
         let mut s = EngineSettings {
             fullscreen: true,
-            music_volume: 100,
             ..default()
         };
         let resolution = s.resolution;
         change(&mut s, Field::Resolution, 1);
         assert_eq!(s.resolution, resolution);
-        change(&mut s, Field::Volume, 1);
-        assert_eq!(s.music_volume, 100);
-        s.music_volume = 0;
-        change(&mut s, Field::Volume, -1);
-        assert_eq!(s.music_volume, 0);
     }
 }

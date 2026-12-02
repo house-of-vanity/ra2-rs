@@ -16,6 +16,28 @@ pub const EFFECTS: [&str; 6] = [
     "Decals",
     "Supershine",
 ];
+pub(super) fn placement_buttons(root: &mut Widget) {
+    if root.name() == "remove button"
+        && let Some(disabled) = root.children.get_mut(3)
+    {
+        disabled.fields.insert(
+            "_Filename".into(),
+            vec!["botlab/remove_disabled.bmp".into()],
+        );
+        disabled
+            .fields
+            .insert("_ForeColor".into(), vec!["1 1 1 0.7".into()]);
+    }
+    if matches!(root.name(), "mouse instructions grp" | "tips group") {
+        root.fields.insert("Visible".into(), vec!["false".into()]);
+    }
+    if let Some(inner) = root.wrapped.as_deref_mut() {
+        placement_buttons(inner);
+    }
+    for child in &mut root.children {
+        placement_buttons(child);
+    }
+}
 pub const EFFECT_FILES: [&str; 6] = [
     "colorfill",
     "texturefill",
@@ -95,6 +117,9 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
     ui.checked
         .insert("texture or template cb".into(), editor.paint_export_current);
     ui.visibility.clear();
+    if editor.pending.is_some() {
+        ui.visibility.insert("remove button".into(), false);
+    }
     ui.interactive.clear();
     ui.images.clear();
     ui.colors.clear();
@@ -353,7 +378,7 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
                     .insert("caption bar".into(), "Robot Workshop".into());
                 ui.values.insert("text box".into(), message.clone());
             }
-            Dialog::Controller(_) => {
+            Dialog::Controller { .. } => {
                 ui.values.insert(
                     "input1".into(),
                     if editor.capture_key == Some(0) {

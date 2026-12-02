@@ -21,6 +21,16 @@ pub struct ComponentAsset {
     pub preview: String,
 }
 impl ComponentAsset {
+    pub fn requires_enclosure(&self) -> bool {
+        self.definition
+            .value("base")
+            .eq_ignore_ascii_case("ControlBoard")
+    }
+
+    pub fn mounts_under_floor(&self) -> bool {
+        self.definition.value("dir").eq_ignore_ascii_case("caster")
+    }
+
     pub fn name(&self) -> &str {
         self.definition.value("name")
     }

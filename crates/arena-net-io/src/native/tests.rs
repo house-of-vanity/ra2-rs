@@ -45,6 +45,7 @@ fn select_robot(game: &mut NativeGame, size: usize) {
         .request(Request::Select(
             Player {
                 slot,
+                computer: false,
                 alias: format!("Player{slot}"),
                 team: "Team".into(),
                 bot_name: format!("BOT{slot}"),
@@ -214,6 +215,63 @@ fn code_and_endpoint_join_same_match_and_a_collision_preserves_the_first_host() 
 }
 
 #[test]
+fn regenerating_a_live_room_preserves_connected_peers_and_endpoint_identity() {
+    let net = mainline::Testnet::builder(6).build().unwrap();
+    let mut invite = HostInvite::generate();
+    let id = invite.endpoint_id();
+    let origin = Instant::now();
+    let wait = Duration::from_secs(35);
+    let mut host = NativeGame::start(
+        settings(),
+        manifest(),
+        Role::Host(invite.clone()),
+        loopback(),
+        directory(&net),
+    )
+    .unwrap();
+    let mut guest = NativeGame::start(
+        settings(),
+        manifest(),
+        Role::Guest(JoinTarget::Code(invite.code)),
+        loopback(),
+        directory(&net),
+    )
+    .unwrap();
+    until(origin, &mut [&mut host, &mut guest], wait, |g| {
+        g[0].session.node.players.len() == 2
+    });
+    let previous = invite.code;
+    invite.regenerate_code();
+    assert_ne!(invite.code, previous);
+    assert_eq!(invite.endpoint_id(), id);
+    host.regenerate_code(invite.code).unwrap();
+    until(origin, &mut [&mut host, &mut guest], wait, |g| {
+        g[0].publication == Some(Publication::Ready(invite.code))
+    });
+    assert_eq!(guest.session.node.players.len(), 2);
+    assert_eq!(guest.selected_path(HOST), IrohPath::Direct);
+    assert_eq!(
+        host.selected_path(guest.session.node.local),
+        IrohPath::Direct
+    );
+    let mut newcomer = NativeGame::start(
+        settings(),
+        manifest(),
+        Role::Guest(JoinTarget::Code(invite.code)),
+        loopback(),
+        directory(&net),
+    )
+    .unwrap();
+    until(
+        origin,
+        &mut [&mut host, &mut guest, &mut newcomer],
+        wait,
+        |g| g.iter().all(|g| g.session.node.players.len() == 3),
+    );
+    assert!(newcomer.session.io.links.contains_key(&id));
+}
+
+#[test]
 #[ignore = "uses public Mainline DHT and the public iroh infrastructure"]
 fn public_room_code_and_endpoint_id() {
     let invite = HostInvite::generate();
@@ -237,6 +295,13 @@ fn public_room_code_and_endpoint_id() {
     until(origin, &mut games, Duration::from_secs(115), |g| {
         g.iter().all(|g| g.session.node.players.len() == 3)
     });
+    for guest in &games[1..] {
+        assert_eq!(guest.selected_path(HOST), IrohPath::Relay);
+        assert_eq!(
+            games[0].selected_path(guest.session.node.local),
+            IrohPath::Relay
+        );
+    }
     games[1]
         .node()
         .request(Request::Chat("Connected by code".into()))

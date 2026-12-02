@@ -67,9 +67,10 @@ pub fn collision_parts(model: &Model) -> Vec<(String, Collider)> {
 /// Hidden `contact` meshes are sensors in the original and may be oversized.
 pub fn wheel_collider(model: &Model) -> Option<(String, Vec3, Quat, Collider)> {
     let socket = model.attachments.iter().find(|a| {
-        a.properties
-            .get("attach")
-            .is_some_and(|s| s.eq_ignore_ascii_case("Axle_F"))
+        a.properties.get("attach").is_some_and(|s| {
+            s.split(',')
+                .any(|kind| kind.trim().eq_ignore_ascii_case("Axle_F"))
+        })
     })?;
     let axis = socket.transform.z_axis.truncate().try_normalize()?;
     let rotation = Quat::from_rotation_arc(Vec3::Y, axis);

@@ -40,6 +40,12 @@ impl HostInvite {
             secret: SecretKey::generate(),
         }
     }
+    pub fn regenerate_code(&mut self) {
+        let previous = self.code;
+        while self.code == previous {
+            self.code = RoomCode::generate();
+        }
+    }
     pub fn endpoint_id(&self) -> EndpointId {
         self.secret.public()
     }
@@ -67,11 +73,18 @@ enum Role {
     Host(HostInvite),
     Guest(JoinTarget),
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IrohPath {
+    #[default]
+    Pending,
+    Direct,
+    Relay,
+}
 enum Signal {
     Open(Quic),
     Packet(EndpointId, usize, Bytes),
     Closed(EndpointId, usize),
-    Publication(Publication),
+    Publication(RoomCode, Publication),
     Failed(String),
 }
 type Signals = mpsc::Sender<Signal>;
@@ -81,6 +94,7 @@ pub struct NativeGame {
     session: Connection<IrohIo>,
     events: mpsc::Receiver<Signal>,
     publication: Option<Publication>,
+    room_code: tokio::sync::watch::Sender<RoomCode>,
     runtime: Option<Runtime>,
 }
 impl NativeGame {
@@ -122,8 +136,13 @@ impl NativeGame {
             .build()
             .map_err(|e| Error::Io(e.to_string()))?;
         let (tx, events) = mpsc::channel(1024);
+        let initial_code = match &role {
+            Role::Host(invite) => invite.code,
+            Role::Guest(_) => RoomCode::generate(),
+        };
+        let (room_code, codes) = tokio::sync::watch::channel(initial_code);
         runtime.spawn(async move {
-            if let Err(e) = run(builder, directory, role, tx.clone()).await {
+            if let Err(e) = run(builder, directory, role, tx.clone(), codes).await {
                 let _ = tx.send(Signal::Failed(e)).await;
             }
         });
@@ -131,11 +150,38 @@ impl NativeGame {
             session,
             events,
             publication: None,
+            room_code,
             runtime: Some(runtime),
         })
     }
     pub fn node(&mut self) -> &mut Node {
         &mut self.session.node
+    }
+    pub fn selected_path(&self, peer: PeerId) -> IrohPath {
+        let Some(link) = self
+            .session
+            .io
+            .route(peer)
+            .and_then(|id| self.session.io.links.get(&id))
+        else {
+            return IrohPath::Pending;
+        };
+        let paths = link.paths();
+        match paths.iter().find(|p| p.is_selected()) {
+            Some(p) if p.is_ip() => IrohPath::Direct,
+            Some(p) if p.is_relay() => IrohPath::Relay,
+            _ => IrohPath::Pending,
+        }
+    }
+    pub fn regenerate_code(&mut self, code: RoomCode) -> Result<()> {
+        if self.session.node.local != HOST || self.session.node.stage != Stage::Lobby {
+            return Err(Error::Unauthorized);
+        }
+        self.room_code
+            .send(code)
+            .map_err(|e| Error::Io(e.to_string()))?;
+        self.publication = Some(Publication::Publishing(code));
+        Ok(())
     }
     pub fn take_publication(&mut self) -> Option<Publication> {
         self.publication.take()
@@ -179,7 +225,11 @@ impl NativeGame {
                     }
                 }
                 Signal::Failed(e) => return Err(Error::Io(e)),
-                Signal::Publication(p) => self.publication = Some(p),
+                Signal::Publication(requested, p) => {
+                    if requested == *self.room_code.borrow() {
+                        self.publication = Some(p);
+                    }
+                }
             }
         }
         self.session.poll(now)
@@ -201,6 +251,7 @@ async fn run(
     directory: Directory,
     role: Role,
     tx: Signals,
+    codes: tokio::sync::watch::Receiver<RoomCode>,
 ) -> std::result::Result<(), String> {
     let mut builder = builder.alpns(vec![ALPN.to_vec()]);
     if let Role::Host(invite) = &role {
@@ -217,6 +268,7 @@ async fn run(
                 endpoint.clone(),
                 invite.code,
                 tx.clone(),
+                codes,
             ));
             let permits = Arc::new(Semaphore::new(12));
             while let Some(incoming) = endpoint.accept().await {
