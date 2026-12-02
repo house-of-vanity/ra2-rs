@@ -6053,7 +6053,7 @@ dependencies = [
 
 [[package]]
 name = "ra2-rs"
-version = "0.1.0-rc4"
+version = "0.1.0-rc5"
 dependencies = [
  "ab_glyph",
  "arena-core",
