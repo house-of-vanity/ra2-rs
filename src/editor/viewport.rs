@@ -437,130 +437,6 @@ pub fn update(
             view.socket_bounds = Some((ab.0.min(bb.0), ab.1.max(bb.1)));
         }
     }
-    let pending = editor.pending.clone().unwrap_or_default();
-    let ghost_key = editor
-        .ghost_model
-        .as_ref()
-        .filter(|_| !pending.is_empty())
-        .map(|m| m.key.clone())
-        .unwrap_or_else(|| pending.clone());
-    if ghost_key != view.ghost_key
-        || view.ghost_socket != editor.selected_socket
-        || view.ghost_moving != editor.moving
-    {
-        view.ghost_materials.clear();
-        if let Some(root) = view.ghost_root.take() {
-            commands.entity(root).despawn();
-        }
-        if let Some(asset) = catalog.components.get(&pending) {
-            let source = editor
-                .ghost_model
-                .as_ref()
-                .map(|m| &m.model)
-                .unwrap_or(&asset.model);
-            if let Ok(prepared) = render::prepare_model(
-                source,
-                &FileTextures::new(asset.source.parent().unwrap()),
-                &RenderSettings::default(),
-                &mut view.cache,
-                &mut meshes,
-                &mut materials,
-                &mut images,
-            ) {
-                for handle in prepared.material_handles() {
-                    view.ghost_materials.push(handle.clone());
-                    if let Some(mut material) = materials.get_mut(handle) {
-                        material.emissive = LinearRgba::rgb(0.018, 0.035, 0.03);
-                    }
-                }
-                view.ghost_root = Some(prepared.spawn_on_layer(
-                    &mut commands,
-                    "Placement preview",
-                    Transform::default(),
-                    7,
-                ));
-                if let Some(index) = editor.moving {
-                    let children: Vec<_> =
-                        view.assembly.as_ref().map_or_else(Vec::new, |assembly| {
-                            let inverse = assembly.parts[index].transform.inverse();
-                            assembly
-                                .parts
-                                .iter()
-                                .filter(|p| {
-                                    p.visible
-                                        && p.component != index
-                                        && editor.moving_contains(p.component)
-                                })
-                                .filter_map(|p| {
-                                    view.models.get(&p.model).map(|m| {
-                                        (p.component, (**m).clone(), inverse * p.transform)
-                                    })
-                                })
-                                .collect()
-                        });
-                    for (id, model, transform) in children {
-                        let key = normalize(&editor.document.robot.components[id].definition);
-                        let Some(asset) = catalog.components.get(&key) else {
-                            continue;
-                        };
-                        if let Ok(prepared) = render::prepare_model(
-                            &model,
-                            &FileTextures::new(asset.source.parent().unwrap()),
-                            &RenderSettings::default(),
-                            &mut view.cache,
-                            &mut meshes,
-                            &mut materials,
-                            &mut images,
-                        ) {
-                            let child = prepared.spawn_on_layer(
-                                &mut commands,
-                                "Moving attachment preview",
-                                Transform::from_matrix(transform),
-                                7,
-                            );
-                            commands
-                                .entity(child)
-                                .insert(ChildOf(view.ghost_root.unwrap()));
-                        }
-                    }
-                }
-            }
-        }
-        view.ghost_key = ghost_key;
-        view.ghost_socket = editor.selected_socket;
-        view.ghost_moving = editor.moving;
-    }
-    let pulsing =
-        !editor.auto_position_focus && editor.suggestions.as_ref().is_some_and(|s| s.shown);
-    {
-        let c = super::accent::color(&editor);
-        let strength = if pulsing {
-            0.06 + 0.01 * (time.elapsed_secs() * 2.).sin()
-        } else {
-            0.06
-        };
-        let glow = LinearRgba::rgb(
-            c[0] as f32 / 255. * strength,
-            c[1] as f32 / 255. * strength,
-            c[2] as f32 / 255. * strength,
-        );
-        for handle in &view.ghost_materials {
-            if let Some(mut mat) = materials.get_mut(handle) {
-                mat.emissive = glow;
-            }
-        }
-        view.ghost_pulsing = pulsing;
-    }
-    if let Some(root) = view.ghost_root {
-        commands.entity(root).insert((
-            Transform::from_matrix(editor.ghost_pose.unwrap_or(Mat4::IDENTITY)),
-            if editor.ghost_pose.is_some() {
-                Visibility::Visible
-            } else {
-                Visibility::Hidden
-            },
-        ));
-    }
     if editor.snapshot_requested {
         editor.snapshot_requested = false;
         commands
@@ -799,6 +675,132 @@ pub fn update(
         view.mode = Some(editor.mode);
         view.end_preview = end_preview;
         view.moving = editor.moving;
+    }
+    // Ctrl+A commits a new component before this system runs. Refresh the
+    // assembly above before the moving preview reads its component index.
+    let pending = editor.pending.clone().unwrap_or_default();
+    let ghost_key = editor
+        .ghost_model
+        .as_ref()
+        .filter(|_| !pending.is_empty())
+        .map(|m| m.key.clone())
+        .unwrap_or_else(|| pending.clone());
+    if ghost_key != view.ghost_key
+        || view.ghost_socket != editor.selected_socket
+        || view.ghost_moving != editor.moving
+    {
+        view.ghost_materials.clear();
+        if let Some(root) = view.ghost_root.take() {
+            commands.entity(root).despawn();
+        }
+        if let Some(asset) = catalog.components.get(&pending) {
+            let source = editor
+                .ghost_model
+                .as_ref()
+                .map(|m| &m.model)
+                .unwrap_or(&asset.model);
+            if let Ok(prepared) = render::prepare_model(
+                source,
+                &FileTextures::new(asset.source.parent().unwrap()),
+                &RenderSettings::default(),
+                &mut view.cache,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+            ) {
+                for handle in prepared.material_handles() {
+                    view.ghost_materials.push(handle.clone());
+                    if let Some(mut material) = materials.get_mut(handle) {
+                        material.emissive = LinearRgba::rgb(0.018, 0.035, 0.03);
+                    }
+                }
+                view.ghost_root = Some(prepared.spawn_on_layer(
+                    &mut commands,
+                    "Placement preview",
+                    Transform::default(),
+                    7,
+                ));
+                if let Some(index) = editor.moving {
+                    let children: Vec<_> =
+                        view.assembly.as_ref().map_or_else(Vec::new, |assembly| {
+                            let inverse = assembly.parts[index].transform.inverse();
+                            assembly
+                                .parts
+                                .iter()
+                                .filter(|p| {
+                                    p.visible
+                                        && p.component != index
+                                        && editor.moving_contains(p.component)
+                                })
+                                .filter_map(|p| {
+                                    view.models.get(&p.model).map(|m| {
+                                        (p.component, (**m).clone(), inverse * p.transform)
+                                    })
+                                })
+                                .collect()
+                        });
+                    for (id, model, transform) in children {
+                        let key = normalize(&editor.document.robot.components[id].definition);
+                        let Some(asset) = catalog.components.get(&key) else {
+                            continue;
+                        };
+                        if let Ok(prepared) = render::prepare_model(
+                            &model,
+                            &FileTextures::new(asset.source.parent().unwrap()),
+                            &RenderSettings::default(),
+                            &mut view.cache,
+                            &mut meshes,
+                            &mut materials,
+                            &mut images,
+                        ) {
+                            let child = prepared.spawn_on_layer(
+                                &mut commands,
+                                "Moving attachment preview",
+                                Transform::from_matrix(transform),
+                                7,
+                            );
+                            commands
+                                .entity(child)
+                                .insert(ChildOf(view.ghost_root.unwrap()));
+                        }
+                    }
+                }
+            }
+        }
+        view.ghost_key = ghost_key;
+        view.ghost_socket = editor.selected_socket;
+        view.ghost_moving = editor.moving;
+    }
+    let pulsing =
+        !editor.auto_position_focus && editor.suggestions.as_ref().is_some_and(|s| s.shown);
+    {
+        let c = super::accent::color(&editor);
+        let strength = if pulsing {
+            0.06 + 0.01 * (time.elapsed_secs() * 2.).sin()
+        } else {
+            0.06
+        };
+        let glow = LinearRgba::rgb(
+            c[0] as f32 / 255. * strength,
+            c[1] as f32 / 255. * strength,
+            c[2] as f32 / 255. * strength,
+        );
+        for handle in &view.ghost_materials {
+            if let Some(mut mat) = materials.get_mut(handle) {
+                mat.emissive = glow;
+            }
+        }
+        view.ghost_pulsing = pulsing;
+    }
+    if let Some(root) = view.ghost_root {
+        commands.entity(root).insert((
+            Transform::from_matrix(editor.ghost_pose.unwrap_or(Mat4::IDENTITY)),
+            if editor.ghost_pose.is_some() {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            },
+        ));
     }
     if let Some(preview) = &mut view.action_preview {
         preview.update(

@@ -238,7 +238,11 @@ impl Scene {
                 .get(subject.model_key)
                 .or_else(|| catalog.collisions.get(subject.model_key)),
         )];
-        let root_inverse = subject.root.map(|i| assembly.parts[i].transform.inverse());
+        let root_inverse = if let Some(index) = subject.root {
+            Some(assembly.parts.get(index)?.transform.inverse())
+        } else {
+            None
+        };
         let mut fixed = Vec::new();
         for p in assembly
             .parts

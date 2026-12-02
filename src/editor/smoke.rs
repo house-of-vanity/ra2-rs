@@ -609,6 +609,13 @@ pub fn run(
                 return;
             }
             assert!(editor.ghost_valid && editor.suggestions.as_ref().unwrap().shown);
+            // Every proposal is committed immediately, including repeated Ctrl+A.
+            assert_eq!(editor.document.robot.components.len(), check.auto_parts + 1);
+            assert_eq!(
+                view.assembly.as_ref().unwrap().parts.len(),
+                check.auto_parts + 1
+            );
+            assert_eq!(editor.moving, Some(check.auto_parts));
             let position = super::placement::horizontal_anchor(&editor).unwrap();
             if check.stage == 57 {
                 check.auto_position = position;
@@ -624,7 +631,7 @@ pub fn run(
             press(&mut commands, KeyCode::ControlLeft, Key::Control, false);
         }
         60 => {
-            assert_eq!(editor.document.robot.components.len(), check.auto_parts);
+            assert_eq!(editor.document.robot.components.len(), check.auto_parts + 1);
             shot(&mut commands, "auto-placement");
             events.0.push(UiEvent::Move {
                 name: "3d component placeholder".into(),
