@@ -441,6 +441,7 @@ impl Plugin for MultiplayerPlugin {
                 (
                     poll,
                     ui::input,
+                    persist_name,
                     world::prepare,
                     world::apply,
                     prediction::reconcile,
@@ -466,6 +467,32 @@ impl Plugin for MultiplayerPlugin {
                     .after(bevy_rapier3d::prelude::PhysicsSet::Writeback)
                     .after(battle::step),
             );
+        let name = app
+            .world()
+            .get_resource::<crate::settings::EngineSettings>()
+            .map(|s| s.multiplayer_name.trim())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Player")
+            .to_owned();
+        app.world_mut().resource_mut::<Multiplayer>().name = name;
+    }
+}
+
+/// Persist valid edits through the same local settings store as graphics/audio.
+/// A temporarily empty field while typing does not erase the last saved identity.
+fn persist_name(
+    net: Res<Multiplayer>,
+    mut settings: ResMut<crate::settings::EngineSettings>,
+    mut draft: ResMut<crate::frontend::Draft>,
+    options: Option<Res<crate::Options>>,
+) {
+    if !net.is_changed() || options.is_some_and(|o| o.multiplayer_check) {
+        return;
+    }
+    let name = net.name.trim();
+    if !name.is_empty() && settings.multiplayer_name != name {
+        settings.multiplayer_name = name.into();
+        draft.0.multiplayer_name = name.into();
     }
 }
 fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<Manifest, String> {
@@ -746,6 +773,58 @@ fn poll(
 #[cfg(test)]
 mod readiness_tests {
     use super::*;
+
+    #[test]
+    fn nickname_autosaves_and_restores_after_restart_without_changing_graphics() {
+        use crate::{
+            frontend::Draft,
+            settings::{EngineSettings, SettingsStore},
+        };
+        let path = std::env::temp_dir().join(format!(
+            "ra2-player-settings-{}-{}.ron",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let preferences = EngineSettings {
+            msaa: 8,
+            resolution: [1920, 1080],
+            ..Default::default()
+        };
+        let mut app = App::new();
+        app.insert_resource(preferences.clone())
+            .insert_resource(Draft(preferences.clone()))
+            .insert_resource(SettingsStore(path.clone()))
+            .init_resource::<Multiplayer>()
+            .add_systems(Update, (persist_name, crate::settings::apply).chain());
+        app.update();
+        app.world_mut().resource_mut::<Multiplayer>().name = "  Варяг 7  ".into();
+        app.update();
+        let restored = SettingsStore(path.clone()).load();
+        assert_eq!(restored.multiplayer_name, "Варяг 7");
+        assert_eq!(restored.msaa, preferences.msaa);
+        assert_eq!(restored.resolution, preferences.resolution);
+        assert_eq!(
+            app.world().resource::<Draft>().0.multiplayer_name,
+            "Варяг 7"
+        );
+        let mut restarted = App::new();
+        restarted
+            .insert_resource(restored)
+            .add_plugins(MultiplayerPlugin);
+        assert_eq!(restarted.world().resource::<Multiplayer>().name, "Варяг 7");
+        // Selecting all and deleting the field while editing keeps the last
+        // valid name on disk, until the player types a new nonempty one.
+        app.world_mut().resource_mut::<Multiplayer>().name.clear();
+        app.update();
+        assert_eq!(
+            SettingsStore(path.clone()).load().multiplayer_name,
+            "Варяг 7"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
     use std::sync::{Mutex, mpsc};
 
     #[test]

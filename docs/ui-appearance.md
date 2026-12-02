@@ -70,6 +70,11 @@ unchanged. Selection switches the asset resolver atomically and invalidates the
 compositor cache, without rebuilding State or touching game state. Unknown saved
 ids fall back to Original. Pack files are loaded once, not on every frame.
 
+The same local settings file stores `multiplayer_name`. Nonempty edits to the
+multiplayer player-name field are saved automatically and restored on startup.
+Temporarily clearing the field preserves the last valid saved name. Older
+settings files without this field use `Player`.
+
 This supplies resource replacement, not a finished Pro mode. A future renderer
 can support different resolution/scaling policies behind the same bindings.
 

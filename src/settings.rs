@@ -27,6 +27,8 @@ pub struct EngineSettings {
     pub diagnostics: bool,
     /// Logical presentation pack; gameplay never depends on this value.
     pub ui_appearance: String,
+    /// Local player identity, restored before the multiplayer screen is built.
+    pub multiplayer_name: String,
     // Linear gain in percent. Older RON files store whole percentages.
     pub music_volume: f32,
     pub game_volume: f32,
@@ -42,6 +44,7 @@ impl Default for EngineSettings {
             shadows: true,
             diagnostics: true,
             ui_appearance: "original".into(),
+            multiplayer_name: "Player".into(),
             music_volume: volume_gain_percent(30.),
             game_volume: volume_gain_percent(30.),
         }
@@ -152,13 +155,19 @@ pub fn apply(
                 .resolution
                 .set_physical_resolution(settings.resolution[0], settings.resolution[1]);
         }
-        window.present_mode = settings.present_mode();
+        if old.is_none_or(|s| s.vsync != settings.vsync) {
+            window.present_mode = settings.present_mode();
+        }
     }
-    for mut msaa in &mut cameras {
-        *msaa = settings.anti_aliasing();
+    if old.is_none_or(|s| s.msaa != settings.msaa) {
+        for mut msaa in &mut cameras {
+            *msaa = settings.anti_aliasing();
+        }
     }
-    for mut light in &mut lights {
-        light.shadow_maps_enabled = settings.shadows;
+    if old.is_none_or(|s| s.shadows != settings.shadows) {
+        for mut light in &mut lights {
+            light.shadow_maps_enabled = settings.shadows;
+        }
     }
     if old.is_some() {
         if let Err(e) = store.save(&settings) {
@@ -185,6 +194,7 @@ mod tests {
         assert_eq!(s, restored);
         assert!(restored.validate().is_ok());
         let legacy: EngineSettings = ron::from_str("(version:1,music_volume:35)").unwrap();
+        assert_eq!(legacy.multiplayer_name, "Player");
         assert_eq!(volume_position(legacy.game_volume), 30.);
         assert_eq!(volume_position(EngineSettings::default().music_volume), 30.);
         assert_eq!(legacy.music_volume, 35.);
