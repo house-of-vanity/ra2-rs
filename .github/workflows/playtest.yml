@@ -37,6 +37,9 @@ jobs:
         run: |
           python tools/ci/test_playtest.py
           python tools/ci/test_arch.py
+      - name: Prepare runner-owned package output
+        # The Docker build runs as root; create this before it creates dist.
+        run: mkdir -p dist/arch
       - name: Build Linux binary
         uses: docker://ubuntu:22.04
         with:
