@@ -39,3 +39,15 @@ spec:
       patterns: [playtest]
     - claim: event_name
       patterns: [push]
+---
+# The same playtest workflow/principal also publishes the Arch package.
+apiVersion: openartifact.io/v1
+kind: PermissionTarget
+metadata:
+  name: ra2-playtest-pacman-publish
+spec:
+  repository_filter: '^hexor-pacman$'
+  path_pattern: '^os/x86_64/ra2-rs-[A-Za-z0-9._+-]+-x86_64\.pkg\.tar\.zst$'
+  actions: [read, write]
+  assignments:
+    users: [ra2-playtest-publisher]

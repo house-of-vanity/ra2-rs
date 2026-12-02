@@ -12,6 +12,53 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  arch:
+    name: Package, check and publish Arch Linux x86-64
+    if: startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    environment: playtest
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 90
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      PLAYTEST_OIDC_POLICY: github-ra2-playtest-publish
+      PLAYTEST_CONTENT_URL: ${{ secrets.PLAYTEST_CONTENT_URL || 'https://repo.hexor.cy/repos/raw/binaries/ra2-rs-assets.zip/ra2-playtest-content.zip' }}
+      PLAYTEST_CONTENT_SHA256: ${{ vars.PLAYTEST_CONTENT_SHA256 || '09548f304935172a7459165856511a500278da65c302ba7ada7d983be1f50ce7' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Test packaging and writable data upgrades
+        run: |
+          python tools/ci/test_playtest.py
+          python tools/ci/test_arch.py
+      - name: Build Linux binary
+        uses: docker://ubuntu:22.04
+        with:
+          entrypoint: bash
+          args: tools/ci/build-release.sh linux-x86_64
+      - name: Assemble package with verified assets
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libarchive-tools zstd
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          python tools/ci/arch.py package
+      - name: Install, launch as a user and uninstall on Arch
+        uses: docker://archlinux:base
+        with:
+          entrypoint: bash
+          args: tools/ci/check-arch.sh
+      - name: Publish to OpenArtifact pacman repository
+        run: python tools/ci/arch.py publish
+      - name: Remove content and packages from runner
+        if: always()
+        run: sudo rm -rf -- build/arch dist/arch
+
   package:
     name: Package and publish ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
