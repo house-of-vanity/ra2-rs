@@ -22,9 +22,10 @@ pub struct ComponentAsset {
 }
 impl ComponentAsset {
     pub fn requires_enclosure(&self) -> bool {
-        self.definition
-            .value("base")
-            .eq_ignore_ascii_case("ControlBoard")
+        let class = self.definition.value("base");
+        ["ControlBoard", "Battery", "AirTank"]
+            .iter()
+            .any(|kind| class.eq_ignore_ascii_case(kind))
     }
 
     pub fn mounts_under_floor(&self) -> bool {

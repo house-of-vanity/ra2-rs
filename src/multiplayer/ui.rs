@@ -123,41 +123,12 @@ pub(super) fn input(
                             if net.join_iroh && net.join_input.parse::<JoinTarget>().is_err() {
                                 continue;
                             }
-                            let result = (|| {
-                                let m = net
-                                    .manifest
-                                    .clone()
-                                    .ok_or("Compatibility manifest unavailable")?;
-                                let cfg = net.settings.clone();
-                                let (command, status) = if net.join_iroh {
-                                    let target: JoinTarget = net.join_input.parse()?;
-                                    let status = match target {
-                                        JoinTarget::Code(code) => {
-                                            format!("Finding room {code} on Mainline...")
-                                        }
-                                        JoinTarget::Endpoint(_) => {
-                                            "Connecting to EndpointID...".into()
-                                        }
-                                    };
-                                    (service::Command::JoinIroh(cfg, m, target), status)
-                                } else {
-                                    let addr = service::address(&net.ip)?;
-                                    (
-                                        service::Command::Connect(cfg, m, addr),
-                                        format!("Connecting to {addr}..."),
-                                    )
-                                };
-                                net.service
-                                    .as_ref()
-                                    .ok_or("Network worker unavailable")?
-                                    .send(command)?;
-                                net.host = false;
-                                net.ip_dialog = false;
-                                net.screen = Screen::Lobby;
-                                net.status = status;
-                                net.selected = net.selected.or(Some(0));
-                                Ok(())
-                            })();
+                            let route = if net.join_iroh {
+                                net.join_input.parse().map(JoinRoute::Internet)
+                            } else {
+                                service::address(&net.ip).map(JoinRoute::Lan)
+                            };
+                            let result = route.and_then(|route| net.join(route));
                             show_error(&mut net, result);
                         }
                         _ => {}
@@ -186,12 +157,20 @@ pub(super) fn input(
                         }
                     }
                 } else {
-                    if let Some(addr) = name
-                        .strip_prefix("server:")
-                        .and_then(|s| s.parse::<SocketAddr>().ok())
-                        && net.server_list.contains_key(&addr)
+                    if net.screen == Screen::Browse
+                        && let Some(lobby) = name
+                            .strip_prefix("server:")
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .and_then(|id| net.server_list.get(&id))
+                        && let Some(route) = lobby.lan.map(JoinRoute::Lan).or_else(|| {
+                            lobby
+                                .internet
+                                .map(|c| JoinRoute::Internet(JoinTarget::Known(c)))
+                        })
                     {
-                        net.selected_server = Some(addr);
+                        net.join_input.clear();
+                        let result = net.join(route);
+                        show_error(&mut net, result);
                     }
                     if let Some(index) = name
                         .strip_prefix("arena:")
@@ -224,51 +203,50 @@ pub(super) fn input(
                             net.ip_dialog = true;
                             state.focused = "IP address".into();
                         }
-                        "internet radio but" | "internet label"
-                            if net.screen == Screen::Create && net.players.is_empty() =>
+                        "generate invite" | "regenerate invite"
+                            if net.host && net.screen == Screen::Lobby =>
                         {
-                            net.invite = Some(
-                                net.cached_invite
-                                    .get_or_insert_with(HostInvite::generate)
-                                    .clone(),
-                            );
-                        }
-                        "LAN radio but" | "lan label"
-                            if net.screen == Screen::Create && net.players.is_empty() =>
-                        {
-                            net.invite = None;
-                            net.copied_endpoint = false;
-                        }
-                        "regenerate invite" if net.host && net.invite.is_some() => {
-                            let mut invite = net.invite.clone().unwrap();
-                            invite.regenerate_code();
-                            let live = !net.players.is_empty();
-                            if live {
-                                if let Some(service) = &net.service {
-                                    if let Err(error) =
-                                        service.send(service::Command::Regenerate(invite.code))
-                                    {
-                                        net.error = Some(error);
-                                        continue;
-                                    }
+                            let (invite, command) = match (&net.invite, name.as_str()) {
+                                (None, "generate invite") => {
+                                    let invite = match net.invite_to_publish() {
+                                        Ok(invite) => invite,
+                                        Err(e) => {
+                                            net.error = Some(e);
+                                            net.revision += 1;
+                                            continue;
+                                        }
+                                    };
+                                    (invite.clone(), service::Command::PublishInvite(invite))
                                 }
-                            }
-                            net.cached_invite = Some(invite.clone());
-                            net.invite = Some(invite.clone());
-                            net.publication = if live {
-                                Some(Publication::Publishing(invite.code))
-                            } else {
-                                None
+                                (Some(old), "regenerate invite") => {
+                                    let mut invite = old.clone();
+                                    invite.regenerate_code();
+                                    let code = invite.code;
+                                    (invite, service::Command::Regenerate(code))
+                                }
+                                _ => continue,
                             };
-                            net.copied_endpoint = false;
+                            let result = net
+                                .service
+                                .as_ref()
+                                .ok_or_else(|| "Network worker unavailable".to_string())
+                                .and_then(|service| service.send(command));
+                            if let Err(error) = result {
+                                net.error = Some(error);
+                            } else {
+                                net.publication = Some(Publication::Publishing(invite.code));
+                                net.save_invite(invite.clone());
+                                net.invite = Some(invite);
+                                net.copied_invite = false;
+                            }
                         }
                         "Help button" => net.help = true,
-                        "copy endpoint" => {
+                        "copy invite" => {
                             if let Some(invite) = &net.invite {
-                                match clipboard.set_text(invite.endpoint_id().to_string()) {
-                                    Ok(()) => net.copied_endpoint = true,
+                                match clipboard.set_text(invite.share_text()) {
+                                    Ok(()) => net.copied_invite = true,
                                     Err(e) => {
-                                        net.error = Some(format!("Could not copy EndpointID: {e}"))
+                                        net.error = Some(format!("Could not copy invite: {e}"))
                                     }
                                 }
                             }
@@ -282,27 +260,15 @@ pub(super) fn input(
                             net.host = true;
                             net.invite = None;
                             net.publication = None;
-                            net.copied_endpoint = false;
+                            net.copied_invite = false;
                         }
                         "IP connect button" => {
                             net.join_iroh = false;
                             net.ip_dialog = true;
                             state.focused = "IP address".into();
                         }
-                        "Join game button" => {
-                            if let Some(addr) = net.selected_server {
-                                net.ip = addr.to_string();
-                                net.join_iroh = false;
-                                net.ip_dialog = true;
-                            } else {
-                                net.error = Some(
-                                    "Select a LAN game, use IP Connect, or join by code".into(),
-                                );
-                            }
-                        }
-                        "mp settings button" => net.tab = 0,
-                        "gametype button" => net.tab = 1,
-                        "arena button" => net.tab = 2,
+                        "gametype button" => net.tab = 0,
+                        "arena button" => net.tab = 1,
                         "hazard checkbox" => net.settings.hazards = !net.settings.hazards,
                         "all classes cb" => net.settings.weight = None,
                         "lightweight cb" => net.settings.weight = Some(0),
@@ -315,7 +281,7 @@ pub(super) fn input(
                         "cancel game button" => {
                             net.screen = Screen::Browse;
                             net.invite = None;
-                            net.copied_endpoint = false;
+                            net.copied_invite = false;
                         }
                         "disconnect button" => {
                             net.disconnect();
@@ -331,7 +297,7 @@ pub(super) fn input(
                         "cancel button" => net.screen = Screen::Lobby,
                         "settings button" if net.host => {
                             net.screen = Screen::Create;
-                            net.tab = 1;
+                            net.tab = 0;
                         }
                         "MainMenu button" | "main menu button" | "Quit Session button" => {
                             nav.page = Page::Main
@@ -442,9 +408,6 @@ fn value(n: &mut Multiplayer, b: &battle::Session, state: &mut State, key: &str,
     match key {
         "IP address" if n.join_iroh => n.join_input = v.chars().take(128).collect(),
         "IP address" => n.ip = v.chars().take(128).collect(),
-        "server name textbox" => {
-            n.settings.name = v[..v.floor_char_boundary(96.min(v.len()))].into()
-        }
         "screen name" => {
             n.name = v[..v.floor_char_boundary(64.min(v.len()))].into();
             if n.screen == Screen::Lobby && !n.name.trim().is_empty() {
@@ -514,52 +477,24 @@ pub(super) fn bind(
             }
         }
         Screen::Create => {
-            state.root = assets
-                .widget(if net.players.is_empty() {
-                    "multiplayer/mp_create.gib"
-                } else {
-                    "multiplayer/changeoptions.gib"
-                })
-                .ok();
-            let file = [
-                "multiplayer/mpc_settings.gib",
-                "exhibition/gametype.gib",
-                "exhibition/arena.gib",
-            ][net.tab];
+            let layout = if net.players.is_empty() {
+                "multiplayer/mp_create.gib"
+            } else {
+                "multiplayer/changeoptions.gib"
+            };
+            if let Some(mut root) = widget(&assets, layout) {
+                remove(&mut root, "mp settings button");
+                patch(
+                    &mut root,
+                    "mp create optiongroup",
+                    "Selection",
+                    "gametype button",
+                );
+                state.root = Some(Arc::new(root));
+            }
+            let file = ["exhibition/gametype.gib", "exhibition/arena.gib"][net.tab];
             if let Some(mut panel) = widget(&assets, file) {
-                if net.tab == 0 {
-                    state
-                        .values
-                        .insert("server name textbox".into(), net.settings.name.clone());
-                    visible(&mut panel, "password label", false);
-                    visible(&mut panel, "password textbox", false);
-                    visible(&mut panel, "connection speed label", false);
-                    visible(&mut panel, "connection dropdown", false);
-                    text(&mut panel, "internet label", "Iroh native networking");
-                    patch(&mut panel, "LAN internet optgrp", "Size", "270 0 55 0");
-                    patch(&mut panel, "internet label", "Size", "190 0 16 0");
-                    state
-                        .checked
-                        .insert("internet radio but".into(), net.invite.is_some());
-                    state
-                        .checked
-                        .insert("LAN radio but".into(), net.invite.is_none());
-                    if net.players.is_empty() {
-                        state
-                            .interactive
-                            .extend(["internet label".into(), "lan label".into()]);
-                    } else {
-                        state
-                            .disabled
-                            .extend(["internet radio but".into(), "LAN radio but".into()]);
-                    }
-                    if net.invite.is_some() {
-                        state.visibility.insert("password textbox".into(), false);
-                        state.visibility.insert("connection dropdown".into(), false);
-                        invite_controls(&mut panel, &assets, &net, 50, 149);
-                    }
-                }
-                if net.tab == 2
+                if net.tab == 1
                     && let Some(a) = battle.arenas.iter().find(|a| a.key == net.settings.arena)
                 {
                     image(&mut panel, "arena preview img", &a.preview);
@@ -583,10 +518,7 @@ pub(super) fn bind(
             ] {
                 state.checked.insert(key.into(), net.settings.weight == w);
             }
-            for (i, key) in ["mp settings button", "gametype button", "arena button"]
-                .iter()
-                .enumerate()
-            {
+            for (i, key) in ["gametype button", "arena button"].iter().enumerate() {
                 state.checked.insert((*key).into(), i == net.tab);
             }
             state
@@ -622,11 +554,11 @@ pub(super) fn bind(
         Screen::Lobby | Screen::Loading | Screen::Playing => {
             if let Some(mut root) = widget(&assets, "multiplayer/prematch.gib") {
                 // The stock prematch sidebar reserves a full panel for spectators.
-                if (net.invite.is_some() || (!net.host && net.players.is_empty()))
+                if (net.host || net.players.is_empty())
                     && let Some(sidebar) = find_parent_of(&mut root, "spectators label")
                 {
                     sidebar.children.clear();
-                    if net.invite.is_some() {
+                    if net.host {
                         invite_controls(sidebar, &assets, &net, 5, 18);
                     } else {
                         let lines = if net.join_iroh
@@ -635,7 +567,7 @@ pub(super) fn bind(
                                 .parse::<arena_net_io::native::RoomCode>()
                                 .is_ok()
                         {
-                            vec!["Finding room on Mainline", net.join_input.as_str()]
+                            vec!["Finding lobby...", net.join_input.as_str()]
                         } else {
                             vec!["Connecting to host..."]
                         };
@@ -794,7 +726,7 @@ pub(super) fn bind(
                 if w.kind == "Text" {
                     let label = w.value("_Text").trim();
                     let replacement = if label.starts_with("Enter the server IP") {
-                        Some("Enter the room code or paste the host's EndpointID.")
+                        Some("Enter the room code or paste your invitation.")
                     } else if label.starts_with("example:") {
                         Some("Example: 0427-9136")
                     } else {
@@ -861,10 +793,10 @@ pub(super) fn bind(
     if net.help {
         let instructions = match net.screen {
             Screen::Browse => {
-                "Enter your player name. Refresh finds local matches; select one and choose Join Selected. Use Connect by IP for a direct connection, Join by Code for an Internet invite, or Create Match to host."
+                "Click a lobby to join. Refresh finds nearby games and hosts you have joined before. Use Join by Code for a new invitation."
             }
             Screen::Create => {
-                "Choose Iroh native networking to get a room code. Start Game opens the lobby. Share the eight digits or click EndpointID to copy the full host ID."
+                "Choose your arena and rules, then open your lobby. Friends on your network can join immediately. Use Generate Invite in the lobby to invite others."
             }
             _ => {
                 "Choose your robot and click Ready. When all players are ready, the host can begin the match."
@@ -1042,6 +974,22 @@ fn invite_text(value: &str, x: u16, baseline: u16, font: &str) -> Widget {
 
 fn invite_controls(panel: &mut Widget, assets: &LegacyAssets, net: &Multiplayer, x: u16, y: u16) {
     let Some(invite) = &net.invite else {
+        panel
+            .children
+            .push(invite_text("Local network game", x, y, "fg_mcn14"));
+        if let Ok(dialog) = assets.widget("multiplayer/ip_connect.gib")
+            && let Some(button) = action_button(
+                &dialog,
+                "connect button",
+                "generate invite",
+                "Generate invite",
+                x,
+                y + 6,
+                124,
+            )
+        {
+            panel.children.push(button);
+        }
         return;
     };
     panel
@@ -1055,16 +1003,16 @@ fn invite_controls(panel: &mut Widget, assets: &LegacyAssets, net: &Multiplayer,
             .children
             .push(refresh_button(x + width.ceil() as u16 + 2, y + 4));
     }
-    let caption = if net.copied_endpoint {
+    let caption = if net.copied_invite {
         "Copied!"
     } else {
-        "EndpointID"
+        "Copy invite"
     };
     if let Ok(dialog) = assets.widget("multiplayer/ip_connect.gib")
         && let Some(button) = action_button(
             &dialog,
             "connect button",
-            "copy endpoint",
+            "copy invite",
             caption,
             x,
             y + 29,
@@ -1074,10 +1022,10 @@ fn invite_controls(panel: &mut Widget, assets: &LegacyAssets, net: &Multiplayer,
         panel.children.push(button);
     }
     let status = match net.publication {
-        None => "Opens on Start Game",
+        None => "Preparing invite...",
         Some(Publication::Publishing(_)) => "Publishing code...",
         Some(Publication::Ready(_)) => "Code ready",
-        Some(Publication::Retrying(_)) => "DHT retrying. Use EndpointID.",
+        Some(Publication::Retrying(_)) => "Use Copy invite to share.",
     };
     panel
         .children

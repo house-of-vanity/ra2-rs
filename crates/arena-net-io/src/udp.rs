@@ -118,6 +118,8 @@ impl DatagramIo for UdpIo {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Advertisement {
+    pub lobby_id: u64,
+    pub host: String,
     pub name: String,
     pub port: u16,
     pub occupied: u8,
@@ -127,23 +129,30 @@ pub struct Advertisement {
 impl Advertisement {
     pub fn encode(&self) -> Result<Vec<u8>> {
         if self.name.len() > 96
-            || self.capacity > 4
-            || self.capacity < 2
+            || self.host.len() > 64
+            || !(2..=4).contains(&self.capacity)
             || self.occupied > self.capacity
             || self.port == 0
         {
             return Err(Error::Limit);
         }
-        let mut b = b"OAL1".to_vec();
+        let mut b = b"OAL2".to_vec();
         b.extend(PROTOCOL.to_le_bytes());
         b.extend(self.nonce.to_le_bytes());
+        b.extend(self.lobby_id.to_le_bytes());
         b.extend(self.port.to_le_bytes());
-        b.extend([self.occupied, self.capacity, self.name.len() as u8]);
+        b.extend([
+            self.occupied,
+            self.capacity,
+            self.name.len() as u8,
+            self.host.len() as u8,
+        ]);
         b.extend(self.name.as_bytes());
+        b.extend(self.host.as_bytes());
         Ok(b)
     }
     pub fn decode(b: &[u8], nonce: u64) -> Result<Self> {
-        if b.len() < 19 || &b[..4] != b"OAL1" {
+        if b.len() < 28 || &b[..4] != b"OAL2" {
             return Err(Error::Malformed);
         }
         if u16::from_le_bytes(b[4..6].try_into().unwrap()) != PROTOCOL {
@@ -152,16 +161,22 @@ impl Advertisement {
         if u64::from_le_bytes(b[6..14].try_into().unwrap()) != nonce {
             return Err(Error::Conflict);
         }
-        if b.len() != 19 + b[18] as usize {
+        let split = 28 + b[26] as usize;
+        if b.len() != split + b[27] as usize {
             return Err(Error::Malformed);
         }
+        let label = |bytes| {
+            std::str::from_utf8(bytes)
+                .map(String::from)
+                .map_err(|_| Error::Malformed)
+        };
         let a = Self {
-            name: std::str::from_utf8(&b[19..])
-                .map_err(|_| Error::Malformed)?
-                .into(),
-            port: u16::from_le_bytes(b[14..16].try_into().unwrap()),
-            occupied: b[16],
-            capacity: b[17],
+            name: label(&b[28..split])?,
+            host: label(&b[split..])?,
+            lobby_id: u64::from_le_bytes(b[14..22].try_into().unwrap()),
+            port: u16::from_le_bytes(b[22..24].try_into().unwrap()),
+            occupied: b[24],
+            capacity: b[25],
             nonce,
         };
         a.encode()?;
@@ -191,13 +206,16 @@ impl Discovery {
         self.socket.send_to(&b, address)
     }
     pub fn answer(&self, ad: &Advertisement, in_lobby: bool) -> Result<usize> {
+        self.answer_available(in_lobby.then_some(ad))
+    }
+    pub(crate) fn answer_available(&self, ad: Option<&Advertisement>) -> Result<usize> {
         let mut count = 0;
         let mut buf = [0u8; 128];
         for _ in 0..16 {
             match self.socket.recv_from(&mut buf) {
                 Ok((n, address)) => {
-                    if !in_lobby
-                        || n != 14
+                    let Some(ad) = ad else { continue };
+                    if n != 14
                         || &buf[..4] != b"OAQ1"
                         || u16::from_le_bytes(buf[4..6].try_into().unwrap()) != PROTOCOL
                     {
@@ -218,7 +236,7 @@ impl Discovery {
     }
     pub fn results(&self, nonce: u64) -> Vec<(SocketAddr, Advertisement)> {
         let mut out = vec![];
-        let mut b = [0u8; 128];
+        let mut b = [0u8; 256];
         for _ in 0..64 {
             match self.socket.recv_from(&mut b) {
                 Ok((n, address)) => {

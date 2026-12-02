@@ -17,63 +17,36 @@ use ink::{Drawing, Ink};
 use minimap::{Layout, Variant};
 
 const REGION: &str = "3d component placeholder";
-pub(super) const ORIENTATION: &str = "workshop minimap orientation";
 pub(super) const PIN: &str = "workshop minimap pin";
 pub(super) const FIT: &str = "workshop fit areas";
 // Fixed workshop coordinates shared by the artwork and the pointer hit regions.
 const MAP_PANEL: Rect = Rect::new(7., 7., 158., 84.);
-const MAP_TOOLBAR: Rect = Rect::new(7., 7., 45., 18.5);
+const MAP_TOOLBAR: Rect = Rect::new(7., 7., 33., 18.5);
 const MAP_DIVIDER: f32 = 88.;
-const TOP_VIEW: Rect = Rect::new(11., 11., MAP_DIVIDER - 4., 80.);
+const TOP_VIEW: Rect = Rect::new(11., 20., MAP_DIVIDER - 4., 80.);
 const SIDE_VIEW: Rect = Rect::new(MAP_DIVIDER + 4., 20., 154., 80.);
-fn header_links(right: f32) -> impl Iterator<Item = (&'static str, Rect)> {
-    [FIT, ORIENTATION, PIN]
-        .into_iter()
-        .enumerate()
-        .map(move |(i, name)| {
-            let x = right - 37. + i as f32 * 12.;
-            (name, Rect::new(x, 7., x + 12., 18.5))
-        })
+fn header_links() -> impl Iterator<Item = (&'static str, Rect)> {
+    [FIT, PIN].into_iter().enumerate().map(move |(i, name)| {
+        let x = MAP_TOOLBAR.min.x + 1. + i as f32 * 12.;
+        (name, Rect::new(x, 7., x + 12., 18.5))
+    })
 }
 
-fn diagram_axes(follow_camera: bool, heading: f32, camera: Quat) -> [Vec3; 2] {
-    if follow_camera {
-        return [camera * Vec3::X; 2];
-    }
-    let front = Quat::from_rotation_y(-heading);
-    [front * Vec3::X, front * Vec3::NEG_Z]
-}
-
-fn draw_links(d: &mut Drawing, editor: &Editor, hover: &str, right: f32) {
-    for (name, rect) in header_links(right) {
+fn draw_links(d: &mut Drawing, editor: &Editor, hover: &str) {
+    for (name, rect) in header_links() {
         let c = rect.center();
-        let follow = editor.minimap_follows_camera;
         let pinned = editor.minimap_pinned;
-        let active = match name {
-            FIT => editor.show_fit_areas,
-            ORIENTATION => follow,
-            _ => pinned,
-        };
-        let ink = if hover == name {
-            WHITE
-        } else if active {
-            TEAL
+        let active = if name == FIT {
+            editor.show_fit_areas
         } else {
-            MUTED
+            pinned
         };
-        if active || hover == name {
-            let pad = Vec2::new(1.4, 1.4);
-            let a = rect.min + pad;
-            let b = rect.max - pad;
-            d.fill(
-                &[a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)],
-                if active {
-                    [55, 107, 99, 160]
-                } else {
-                    [64, 77, 80, 145]
-                },
-            );
-        }
+        let ink = match (active, hover == name) {
+            (true, true) => [157, 255, 227, 255],
+            (true, false) => [88, 225, 184, 255],
+            (false, true) => WHITE,
+            (false, false) => MUTED,
+        };
         let at = |x, y| c + Vec2::new(x, y) * 0.61;
         if name == FIT {
             let plane = [at(0., -4.4), at(5.4, -1.4), at(0., 1.6), at(-5.4, -1.4)];
@@ -83,19 +56,6 @@ fn draw_links(d: &mut Drawing, editor: &Editor, hover: &str, right: f32) {
             d.outline(&plane, 0.9, ink);
             d.stroke(at(-5.4, 1.3), at(0., 4.3), 0.9, ink);
             d.stroke(at(0., 4.3), at(5.4, 1.3), 0.9, ink);
-        } else if name == ORIENTATION && follow {
-            let body = [at(-5., -3.), at(1.7, -3.), at(1.7, 3.), at(-5., 3.)];
-            d.fill(&body, [93, 173, 164, 92]);
-            d.outline(&body, 1., ink);
-            d.outline(
-                &[at(1.7, -1.), at(5., -2.8), at(5., 2.8), at(1.7, 1.)],
-                0.95,
-                ink,
-            );
-        } else if name == ORIENTATION {
-            let arrow = [at(0., -5.), at(4., 4.), at(0., 2.), at(-4., 4.)];
-            d.fill(&arrow, [127, 163, 165, 73]);
-            d.outline(&arrow, 1., ink);
         } else {
             let rot = Vec2::from_angle(if pinned { 0. } else { 0.58 });
             let p = |x, y| c + rot.rotate(Vec2::new(x, y)) * 0.65;
@@ -324,7 +284,30 @@ fn draw(
     draw_selection(d, editor, view);
     draw_contacts(d, editor, view);
     d.plate(panel.min, panel.max);
-    draw_links(d, editor, hover, panel.max.x);
+    // One screen-aligned grid under the toolbar and both projections.
+    let grid = [87, 152, 135, 49];
+    let bevel = 3.;
+    for i in 1..(panel.width() / 6.).ceil() as usize {
+        let x = panel.min.x + 6. * i as f32;
+        let inset = (bevel - (panel.max.x - x).min(x - panel.min.x)).max(0.);
+        d.stroke(
+            Vec2::new(x, panel.min.y + inset),
+            Vec2::new(x, panel.max.y - inset),
+            0.45,
+            grid,
+        );
+    }
+    for i in 1..(panel.height() / 6.).ceil() as usize {
+        let y = panel.min.y + 6. * i as f32;
+        let inset = (bevel - (panel.max.y - y).min(y - panel.min.y)).max(0.);
+        d.stroke(
+            Vec2::new(panel.min.x + inset, y),
+            Vec2::new(panel.max.x - inset, y),
+            0.45,
+            grid,
+        );
+    }
+    draw_links(d, editor, hover);
     if panel == MAP_TOOLBAR {
         return;
     }
@@ -346,11 +329,7 @@ fn draw(
         .iter()
         .map(|&p| shell.transform.transform_point3(p))
         .collect();
-    let [right, side] = diagram_axes(
-        editor.minimap_follows_camera,
-        editor.document.robot.heading,
-        view.pose.rotation,
-    );
+    let [right, side] = minimap::diagram_axes(editor.document.robot.heading);
     layout.prepare(editor, view, [right, side], pose);
     let bb = points.iter().fold(
         (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
@@ -474,7 +453,14 @@ fn draw_selection(d: &mut Drawing, editor: &Editor, view: &View) {
             }
         }
     }
-    d.silhouette(&triangles, super::accent::color(editor), 0.);
+    let fill = if editor.pending.is_some()
+        && (!editor.auto_position_focus || editor.move_grab.is_some())
+    {
+        32.
+    } else {
+        0.
+    };
+    d.silhouette(&triangles, super::accent::color(editor), fill);
 }
 fn draw_contacts(d: &mut Drawing, editor: &Editor, view: &View) {
     // Double stroke preserves the cut line against both glossy metal and the black viewport.
@@ -627,7 +613,6 @@ pub(super) struct Frame {
     help_open: bool,
     map_visible: bool,
     slice_revision: Option<u64>,
-    follow_camera: bool,
     pinned: bool,
     fit_areas: bool,
     expanded: bool,
@@ -662,12 +647,11 @@ pub(super) fn update(
         && editor.dialog.is_none()
         && editor.document.robot.chassis.model.is_some();
     let expanded = editor.minimap_pinned
-        || (!editor.minimap_folded
-            && (editor.pending.is_some() || editor.show_fit_areas || map.inspecting));
+        || editor.pending.is_some()
+        || editor.show_fit_areas
+        || map.inspecting;
     let panel = if expanded { MAP_PANEL } else { MAP_TOOLBAR };
-    output
-        .hits
-        .retain(|h| h.name != ORIENTATION && h.name != PIN && h.name != FIT);
+    output.hits.retain(|h| h.name != PIN && h.name != FIT);
     let region = output.regions.get(REGION).copied().filter(|_| active);
     let (node, image) = &mut *layer;
     let Some(region) = region else {
@@ -702,14 +686,7 @@ pub(super) fn update(
     let selected = Variant::new(key, class, settings);
     let frame = Frame {
         pose,
-        camera: if editor.minimap_follows_camera
-            || editor.pending.is_some()
-            || editor.selected.is_some()
-        {
-            view.pose.to_matrix()
-        } else {
-            Mat4::IDENTITY
-        },
+        camera: view.pose.to_matrix(),
         model: editor
             .ghost_model
             .as_ref()
@@ -732,11 +709,10 @@ pub(super) fn update(
         help_open: editor.placement_help_open,
         map_visible: map.inspecting,
         slice_revision: map.anchor.map(|_| map.revision),
-        follow_camera: editor.minimap_follows_camera,
         pinned: editor.minimap_pinned,
         fit_areas: editor.show_fit_areas,
         expanded,
-        hovered_link: header_links(panel.max.x)
+        hovered_link: header_links()
             .find(|(name, _)| *name == ui.hover)
             .map(|(name, _)| name),
         contacts: editor
@@ -774,7 +750,7 @@ pub(super) fn update(
         }
     }
     if editor.document.robot.chassis.model.is_some() {
-        for (link, button) in header_links(panel.max.x) {
+        for (link, button) in header_links() {
             let unit = region.size() / 360.;
             output.hits.push(crate::legacy_ui::layout::Hit {
                 name: link.into(),

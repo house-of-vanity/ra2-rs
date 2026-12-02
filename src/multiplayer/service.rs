@@ -3,7 +3,7 @@
 use arena_net::{lobby::Manifest, session::*, *};
 use arena_net_io::{
     ip::Connection,
-    native::{HostInvite, IrohPath, JoinTarget, NativeGame, Publication},
+    native::{Contact, ContactSearch, HostInvite, IrohPath, JoinTarget, NativeGame, Publication},
     session::{Node, Notice, Request},
     udp::{Advertisement, Discovery},
 };
@@ -17,9 +17,9 @@ use std::{
 pub enum Command {
     Host(Settings, Manifest, u16),
     Connect(Settings, Manifest, SocketAddr),
-    HostIroh(Settings, Manifest, HostInvite),
+    PublishInvite(HostInvite),
     JoinIroh(Settings, Manifest, JoinTarget),
-    Search(u64),
+    Search(u64, Vec<Contact>),
     Game(Request),
     Stop,
     Regenerate(arena_net_io::native::RoomCode),
@@ -64,15 +64,23 @@ pub(super) fn peer_status(
         })
         .collect()
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Route {
+    Lan(SocketAddr),
+    Internet(Contact),
+}
+
 pub(super) enum Event {
     Game(Notice),
-    Found(SocketAddr, Advertisement),
+    Found(Route, Advertisement),
+    Remember(Contact),
     SearchFinished(u64, Option<String>),
     Input(u8, Wiring),
     Stats(u64, u64, u64),
     Peers(BTreeMap<u8, PeerStatus>),
     Error(String),
     Publication(Publication),
+    InviteFailed(String),
 }
 struct LanSearch {
     socket: Discovery,
@@ -93,11 +101,10 @@ impl LanSearch {
     }
     fn poll(&mut self, out: &mpsc::SyncSender<Event>) -> bool {
         for (addr, ad) in self.socket.results(self.nonce) {
-            let _ = out.try_send(Event::Found(addr, ad));
+            let _ = out.try_send(Event::Found(Route::Lan(addr), ad));
         }
         let age = self.started.elapsed();
         if age >= Duration::from_secs(3) {
-            let _ = out.send(Event::SearchFinished(self.nonce, None));
             return true;
         }
         if age >= self.next_probe {
@@ -108,21 +115,73 @@ impl LanSearch {
         false
     }
 }
+struct Search {
+    nonce: u64,
+    lan: Option<LanSearch>,
+    internet: Option<ContactSearch>,
+    error: Option<String>,
+}
+impl Search {
+    fn start(nonce: u64, contacts: Vec<Contact>) -> Self {
+        let lan = LanSearch::start(nonce);
+        let internet = if contacts.is_empty() {
+            Ok(None)
+        } else {
+            ContactSearch::start(contacts).map(Some)
+        };
+        let error = match (&lan, &internet) {
+            (Err(e), Err(_) | Ok(None)) => Some(e.to_string()),
+            _ => None,
+        };
+        Self {
+            nonce,
+            lan: lan.ok(),
+            internet: internet.ok().flatten(),
+            error,
+        }
+    }
+    fn poll(&mut self, out: &mpsc::SyncSender<Event>) -> bool {
+        if self.lan.as_mut().is_some_and(|s| s.poll(out)) {
+            self.lan = None;
+        }
+        if let Some(search) = &self.internet {
+            loop {
+                match search.results.try_recv() {
+                    Ok((contact, mut ad)) => {
+                        ad.nonce = self.nonce;
+                        let _ = out.send(Event::Found(Route::Internet(contact), ad));
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.internet = None;
+                        break;
+                    }
+                }
+            }
+        }
+        if self.lan.is_none() && self.internet.is_none() {
+            let _ = out.send(Event::SearchFinished(self.nonce, self.error.take()));
+            return true;
+        }
+        false
+    }
+}
+
 enum Game {
     Ip(Connection),
-    Iroh(NativeGame),
+    Native(NativeGame),
 }
 impl Game {
     fn node(&mut self) -> &mut Node {
         match self {
             Self::Ip(c) => &mut c.node,
-            Self::Iroh(c) => c.node(),
+            Self::Native(c) => c.node(),
         }
     }
     fn poll(&mut self, now: u64) -> Result<()> {
         match self {
             Self::Ip(c) => c.poll(now),
-            Self::Iroh(c) => c.poll(now),
+            Self::Native(c) => c.poll(now),
         }
     }
 }
@@ -139,7 +198,7 @@ impl Service {
             .spawn(move || {
                 let origin = Instant::now();
                 let mut connection: Option<Game> = None;
-                let mut browser: Option<LanSearch> = None;
+                let mut browser: Option<Search> = None;
                 let mut last_stats = 0;
                 let mut publication = None;
                 loop {
@@ -156,41 +215,35 @@ impl Service {
                         };
                         let opening = matches!(
                             &command,
-                            Command::Host(..)
-                                | Command::Connect(..)
-                                | Command::HostIroh(..)
-                                | Command::JoinIroh(..)
+                            Command::Host(..) | Command::Connect(..) | Command::JoinIroh(..)
                         );
                         let result: Result<()> = match command {
                             Command::Host(s, m, port) => {
                                 browser = None;
-                                Connection::host(s, m, port).map(|c| connection = Some(Game::Ip(c)))
+                                NativeGame::lan_host(s, m, port)
+                                    .map(|c| connection = Some(Game::Native(c)))
                             }
                             Command::Connect(s, m, a) => {
                                 browser = None;
                                 Connection::connect(s, m, a).map(|c| connection = Some(Game::Ip(c)))
                             }
-                            Command::HostIroh(s, m, invite) => {
-                                browser = None;
-                                NativeGame::host(s, m, invite)
-                                    .map(|c| connection = Some(Game::Iroh(c)))
+                            Command::PublishInvite(invite) => {
+                                let result = match &mut connection {
+                                    Some(Game::Native(game)) => game.publish(invite),
+                                    _ => Err(Error::Phase),
+                                };
+                                if let Err(e) = result {
+                                    let _ = out.send(Event::InviteFailed(format!("{e:?}")));
+                                }
+                                Ok(())
                             }
                             Command::JoinIroh(s, m, target) => {
                                 browser = None;
                                 NativeGame::join(s, m, target)
-                                    .map(|c| connection = Some(Game::Iroh(c)))
+                                    .map(|c| connection = Some(Game::Native(c)))
                             }
-                            Command::Search(nonce) => {
-                                browser = match LanSearch::start(nonce) {
-                                    Ok(search) => Some(search),
-                                    Err(e) => {
-                                        let _ = out.send(Event::SearchFinished(
-                                            nonce,
-                                            Some(e.to_string()),
-                                        ));
-                                        None
-                                    }
-                                };
+                            Command::Search(nonce, contacts) => {
+                                browser = Some(Search::start(nonce, contacts));
                                 Ok(())
                             }
                             Command::Game(r) => connection
@@ -198,7 +251,7 @@ impl Service {
                                 .ok_or(Error::Phase)
                                 .and_then(|c| c.node().request(r)),
                             Command::Regenerate(code) => match &mut connection {
-                                Some(Game::Iroh(game)) => game.regenerate_code(code),
+                                Some(Game::Native(game)) => game.regenerate_code(code),
                                 _ => Err(Error::Phase),
                             },
                             Command::Stop => {
@@ -239,7 +292,7 @@ impl Service {
                             connection = None;
                             continue;
                         }
-                        if let Game::Iroh(game) = c
+                        if let Game::Native(game) = c
                             && let Some(p) = game.take_publication()
                         {
                             publication = Some(p);
@@ -248,6 +301,16 @@ impl Service {
                             && out.try_send(Event::Publication(p)).is_ok()
                         {
                             publication = None;
+                        }
+                        if let Game::Native(game) = c
+                            && let Some(reason) = game.take_invite_error()
+                        {
+                            let _ = out.send(Event::InviteFailed(reason));
+                        }
+                        if let Game::Native(game) = c
+                            && let Some(contact) = game.take_joined_contact()
+                        {
+                            let _ = out.send(Event::Remember(contact));
                         }
                         let node = c.node();
                         for (slot, input) in std::mem::take(&mut node.inputs) {
@@ -273,7 +336,10 @@ impl Service {
                             ));
                             let peers = peer_status(node.peer_latencies(now), |peer| match &*c {
                                 Game::Ip(_) => None,
-                                Game::Iroh(game) => Some(game.selected_path(peer)),
+                                Game::Native(game) if !game.uses_lan(peer) => {
+                                    Some(game.selected_path(peer))
+                                }
+                                Game::Native(_) => None,
                             });
                             let _ = out.try_send(Event::Peers(peers));
                         }

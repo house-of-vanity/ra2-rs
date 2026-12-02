@@ -1,5 +1,9 @@
 //! Authenticated iroh datagrams underneath the same admission and game protocol as UDP.
+mod browse;
+pub use browse::{Contact, ContactSearch};
+mod game_io;
 mod room;
+use crate::udp::{Discovery, UdpIo};
 use crate::{
     ip::{Connection, SocketIo},
     session::{Node, Stage},
@@ -11,6 +15,7 @@ use arena_net::{
     transport::{Datagram, DatagramIo},
 };
 use bytes::Bytes;
+use game_io::{Address, GameIo};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, SecretKey,
     endpoint::{Builder, Connection as Quic, presets},
@@ -24,7 +29,7 @@ use tokio::{
     time::timeout,
 };
 
-const ALPN: &[u8] = b"ra2-rs/game/1";
+const ALPN: &[u8] = b"ra2-rs/game/2";
 // Leave room for the QUIC DATAGRAM frame and encryption even on a 1200-byte path.
 const GAME_MTU: usize = 1100;
 
@@ -46,6 +51,19 @@ impl HostInvite {
             self.code = RoomCode::generate();
         }
     }
+    pub fn from_secret(code: RoomCode, secret: &[u8; 32]) -> Self {
+        Self {
+            code,
+            secret: SecretKey::from_bytes(secret),
+        }
+    }
+    pub fn secret_bytes(&self) -> [u8; 32] {
+        self.secret.to_bytes()
+    }
+
+    pub fn share_text(&self) -> String {
+        format!("{}@{}", self.code, self.endpoint_id())
+    }
     pub fn endpoint_id(&self) -> EndpointId {
         self.secret.public()
     }
@@ -55,17 +73,24 @@ impl HostInvite {
 pub enum JoinTarget {
     Code(RoomCode),
     Endpoint(EndpointId),
+    Known(Contact),
 }
 impl FromStr for JoinTarget {
     type Err = String;
     fn from_str(input: &str) -> std::result::Result<Self, String> {
         let s = input.trim();
+        if let Some((code, id)) = s.split_once('@') {
+            return Ok(Self::Known(Contact {
+                code: code.parse()?,
+                id: id.parse().map_err(|_| "Invalid invitation")?,
+            }));
+        }
         if let Ok(code) = s.parse() {
             return Ok(Self::Code(code));
         }
         s.parse()
             .map(Self::Endpoint)
-            .map_err(|_| "Enter an eight-digit room code or a full EndpointID".into())
+            .map_err(|_| "Enter the eight-digit code or paste the invitation".into())
     }
 }
 
@@ -82,6 +107,7 @@ pub enum IrohPath {
 }
 enum Signal {
     Open(Quic),
+    Contact(Contact),
     Packet(EndpointId, usize, Bytes),
     Closed(EndpointId, usize),
     Publication(RoomCode, Publication),
@@ -91,10 +117,14 @@ type Signals = mpsc::Sender<Signal>;
 
 /// The runtime and directory tasks live exactly as long as this game.
 pub struct NativeGame {
-    session: Connection<IrohIo>,
-    events: mpsc::Receiver<Signal>,
+    session: Connection<GameIo>,
+    events: Option<mpsc::Receiver<Signal>>,
+    invite_error: Option<String>,
     publication: Option<Publication>,
-    room_code: tokio::sync::watch::Sender<RoomCode>,
+    contact: Option<Contact>,
+    listing: Option<tokio::sync::watch::Sender<browse::Listing>>,
+    last_listing: u64,
+    room_code: Option<tokio::sync::watch::Sender<RoomCode>>,
     runtime: Option<Runtime>,
 }
 impl NativeGame {
@@ -128,7 +158,63 @@ impl NativeGame {
         } else {
             PeerId(1)
         };
-        let session = Connection::new(settings, manifest, IrohIo::new(local), local, None)?;
+        let mut game = Self::new(settings, manifest, local, None)?;
+        game.start_transport(role, builder, directory)?;
+        Ok(game)
+    }
+    fn new(
+        settings: Settings,
+        manifest: Manifest,
+        local: PeerId,
+        lan: Option<UdpIo>,
+    ) -> Result<Self> {
+        let io = GameIo {
+            lan,
+            iroh: IrohIo::new(local),
+        };
+        Ok(Self {
+            session: Connection::new(settings, manifest, io, local, None)?,
+            events: None,
+            room_code: None,
+            runtime: None,
+            publication: None,
+            listing: None,
+            contact: None,
+            last_listing: 0,
+            invite_error: None,
+        })
+    }
+    pub fn lan_host(settings: Settings, manifest: Manifest, port: u16) -> Result<Self> {
+        let io_err = |e: io::Error| Error::Io(e.to_string());
+        let lan =
+            UdpIo::bind(HOST, (std::net::Ipv4Addr::UNSPECIFIED, port).into()).map_err(io_err)?;
+        let port = lan.address().map_err(io_err)?.port();
+        let mut game = Self::new(settings, manifest, HOST, Some(lan))?;
+        game.session.discovery = Some((
+            Discovery::bind(arena_net::session::DISCOVERY_PORT).map_err(io_err)?,
+            port,
+        ));
+        Ok(game)
+    }
+    pub fn publish(&mut self, invite: HostInvite) -> Result<()> {
+        if self.session.node.local != HOST
+            || self.session.node.stage != Stage::Lobby
+            || self.runtime.is_some()
+        {
+            return Err(Error::Phase);
+        }
+        self.start_transport(
+            Role::Host(invite),
+            Endpoint::builder(presets::N0),
+            Directory::Public,
+        )
+    }
+    fn start_transport(
+        &mut self,
+        role: Role,
+        builder: Builder,
+        directory: Directory,
+    ) -> Result<()> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -141,18 +227,28 @@ impl NativeGame {
             Role::Guest(_) => RoomCode::generate(),
         };
         let (room_code, codes) = tokio::sync::watch::channel(initial_code);
+        let (listing, live) = tokio::sync::watch::channel(browse::Listing {
+            code: initial_code,
+            ad: self.session.advertisement(),
+        });
+        if matches!(role, Role::Host(_)) {
+            self.listing = Some(listing);
+        }
         runtime.spawn(async move {
-            if let Err(e) = run(builder, directory, role, tx.clone(), codes).await {
+            if let Err(e) = run(builder, directory, role, tx.clone(), codes, live).await {
                 let _ = tx.send(Signal::Failed(e)).await;
             }
         });
-        Ok(Self {
-            session,
-            events,
-            publication: None,
-            room_code,
-            runtime: Some(runtime),
-        })
+        self.runtime = Some(runtime);
+        self.events = Some(events);
+        self.room_code = Some(room_code);
+        Ok(())
+    }
+    pub fn take_invite_error(&mut self) -> Option<String> {
+        self.invite_error.take()
+    }
+    pub fn uses_lan(&self, peer: PeerId) -> bool {
+        matches!(self.session.io.route(peer), Some(Address::Lan(_)))
     }
     pub fn node(&mut self) -> &mut Node {
         &mut self.session.node
@@ -161,8 +257,9 @@ impl NativeGame {
         let Some(link) = self
             .session
             .io
+            .iroh
             .route(peer)
-            .and_then(|id| self.session.io.links.get(&id))
+            .and_then(|id| self.session.io.iroh.links.get(&id))
         else {
             return IrohPath::Pending;
         };
@@ -178,41 +275,56 @@ impl NativeGame {
             return Err(Error::Unauthorized);
         }
         self.room_code
+            .as_ref()
+            .ok_or(Error::Phase)?
             .send(code)
             .map_err(|e| Error::Io(e.to_string()))?;
+        if let Some(listing) = &self.listing {
+            listing.send_modify(|info| info.code = code);
+        }
         self.publication = Some(Publication::Publishing(code));
         Ok(())
+    }
+    /// Only an admitted client has a route to the host.
+    pub fn take_joined_contact(&mut self) -> Option<Contact> {
+        self.session.io.iroh.route(HOST)?;
+        self.contact.take()
     }
     pub fn take_publication(&mut self) -> Option<Publication> {
         self.publication.take()
     }
     pub fn poll(&mut self, now: u64) -> Result<()> {
         for _ in 0..512 {
-            let Ok(event) = self.events.try_recv() else {
+            let Some(event) = self
+                .events
+                .as_mut()
+                .and_then(|events| events.try_recv().ok())
+            else {
                 break;
             };
             match event {
+                Signal::Contact(contact) => self.contact = Some(contact),
                 Signal::Open(link) => {
                     let id = link.remote_id();
-                    if self.session.io.links.contains_key(&id) {
+                    if self.session.io.iroh.links.contains_key(&id) {
                         link.close(0u32.into(), b"Already connected");
                         continue;
                     }
                     if self.session.node.local != HOST {
-                        self.session.set_remote(id);
+                        self.session.set_remote(Address::Iroh(id));
                     }
-                    self.session.io.links.insert(id, link);
+                    self.session.io.iroh.links.insert(id, link);
                 }
                 Signal::Packet(id, connection, bytes) => {
-                    if self.session.io.current(id, connection) {
-                        self.session.io.inbox.push((id, bytes));
+                    if self.session.io.iroh.current(id, connection) {
+                        self.session.io.iroh.inbox.push((id, bytes));
                     }
                 }
                 Signal::Closed(id, connection) => {
-                    if self.session.io.current(id, connection) {
-                        self.session.io.links.remove(&id);
+                    if self.session.io.iroh.current(id, connection) {
+                        self.session.io.iroh.links.remove(&id);
                         if self.session.node.stage != Stage::Closed {
-                            if let Some(peer) = self.session.io.peer(id) {
+                            if let Some(peer) = self.session.io.iroh.peer(id) {
                                 self.session
                                     .node
                                     .drop_peer(peer, "Iroh connection closed")?;
@@ -224,20 +336,53 @@ impl NativeGame {
                         }
                     }
                 }
+                Signal::Failed(e) if self.session.io.lan.is_some() => {
+                    self.invite_error = Some(e);
+                    self.room_code = None;
+                    self.events = None;
+                    if let Some(runtime) = self.runtime.take() {
+                        runtime.shutdown_background();
+                    }
+                    break;
+                }
                 Signal::Failed(e) => return Err(Error::Io(e)),
                 Signal::Publication(requested, p) => {
-                    if requested == *self.room_code.borrow() {
+                    if self
+                        .room_code
+                        .as_ref()
+                        .is_some_and(|codes| requested == *codes.borrow())
+                    {
+                        if let Some(listing) = &self.listing {
+                            let (Publication::Ready(code)
+                            | Publication::Retrying(code)
+                            | Publication::Publishing(code)) = p;
+                            listing.send_modify(|info| info.code = code);
+                        }
                         self.publication = Some(p);
                     }
                 }
             }
         }
-        self.session.poll(now)
+        self.session.poll(now)?;
+        if let Some(listing) = &self.listing
+            && now.saturating_sub(self.last_listing) >= 50_000
+        {
+            self.last_listing = now;
+            let ad = self.session.advertisement();
+            listing.send_if_modified(|info| {
+                if info.ad == ad {
+                    return false;
+                }
+                info.ad = ad;
+                true
+            });
+        }
+        Ok(())
     }
 }
 impl Drop for NativeGame {
     fn drop(&mut self) {
-        for link in self.session.io.links.values() {
+        for link in self.session.io.iroh.links.values() {
             link.close(0u32.into(), b"Left game");
         }
         if let Some(runtime) = self.runtime.take() {
@@ -252,8 +397,9 @@ async fn run(
     role: Role,
     tx: Signals,
     codes: tokio::sync::watch::Receiver<RoomCode>,
+    live: tokio::sync::watch::Receiver<browse::Listing>,
 ) -> std::result::Result<(), String> {
-    let mut builder = builder.alpns(vec![ALPN.to_vec()]);
+    let mut builder = builder.alpns(vec![ALPN.to_vec(), browse::ALPN.to_vec()]);
     if let Role::Host(invite) = &role {
         builder = builder.secret_key(invite.secret.clone());
     }
@@ -277,18 +423,46 @@ async fn run(
                     continue;
                 };
                 let events = tx.clone();
+                let live = live.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
                     if let Ok(Ok(link)) =
                         timeout(Duration::from_secs(15), async { incoming.await }).await
                     {
-                        let _ = read_peer(link, events).await;
+                        if link.alpn() == browse::ALPN {
+                            let _ =
+                                timeout(Duration::from_secs(5), browse::answer(link, live)).await;
+                        } else {
+                            let code = live.borrow().code;
+                            if let Ok(Ok(())) =
+                                timeout(Duration::from_secs(5), browse::send_code(&link, code))
+                                    .await
+                            {
+                                let _ = read_peer(link, events).await;
+                            }
+                        }
                     }
                 });
             }
         }
         Role::Guest(target) => {
             let link = dial(&endpoint, &directory, target).await?;
+            let code = timeout(Duration::from_secs(8), browse::read_code(&link))
+                .await
+                .map_err(|_| "Host did not send its invitation")??;
+            let expected = match target {
+                JoinTarget::Code(code) | JoinTarget::Known(Contact { code, .. }) => Some(code),
+                JoinTarget::Endpoint(_) => None,
+            };
+            if expected.is_some_and(|expected| expected != code) {
+                return Err("This invitation has changed. Ask the host for the new code.".into());
+            }
+            tx.send(Signal::Contact(Contact {
+                id: link.remote_id(),
+                code,
+            }))
+            .await
+            .map_err(|e| e.to_string())?;
             read_peer(link, tx).await?;
         }
     }
@@ -305,7 +479,9 @@ async fn dial(
             let dht = directory.open().await?;
             (room::resolve(&dht, code).await?, Some((dht, code)))
         }
-        JoinTarget::Endpoint(id) => (EndpointAddr::new(id), None),
+        JoinTarget::Endpoint(id) | JoinTarget::Known(Contact { id, .. }) => {
+            (EndpointAddr::new(id), None)
+        }
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let mut delay = Duration::from_secs(1);

@@ -26,6 +26,7 @@ ra2-formats = { path = "crates/ra2-formats" }
 arena-runtime = { path = "crates/arena-runtime" }
 
 [dependencies]
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
 ab_glyph = "=0.2.32"
 unicode-segmentation = "=1.13.3"
 bevy.workspace = true

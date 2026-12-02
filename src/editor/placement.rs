@@ -1139,54 +1139,56 @@ mod tests {
             .find(|a| a.definition.value("dir") == "airtank_big")
             .unwrap();
         let motor = find("styles/ztek2.txt");
-        editor.pending = Some(tank.key.clone());
-        editor.selected_socket = default_socket(&tank.model);
-        let part = candidate(&editor, &catalog, &pick, None).unwrap();
         let original_chassis = editor.document.robot.chassis.clone();
         editor.document.robot.chassis.height = 1.5;
         arena_core::editor::chassis::rebuild(&mut editor.document.robot.chassis).unwrap();
-        let (pose, model) = freeze_candidate(&editor, &catalog, part.clone()).unwrap();
-        let shell = &editor
-            .document
-            .robot
-            .chassis
-            .model
-            .as_ref()
-            .unwrap()
-            .objects[0];
-        let wall = shell.positions().map(|p| p.x).reduce(f32::max).unwrap();
-        let center = Center::from_model(&model.model, pose).unwrap().point;
-        let edge = model
-            .model
-            .objects
-            .iter()
-            .filter(|o| o.visible)
-            .flat_map(|o| o.positions())
-            .map(|p| pose.transform_point3(p).x)
-            .reduce(f32::min)
-            .unwrap();
-        for (x, expected) in [
-            (-center.x, true),
-            (wall - edge, true),
-            (wall - edge + 0.03, false),
-        ] {
-            let mut placed = part.clone();
-            placed.mounting.position += Vec3::new(x, 0.75 - center.y, -center.z);
-            let (pose, resolved) = freeze_candidate(&editor, &catalog, placed.clone()).unwrap();
-            let fit = validate_using(
-                &editor,
-                &catalog,
-                &placed,
-                pose,
-                &resolved.model,
-                None,
-                Some(&hollow),
-                &catalog.collisions,
-                &mut Vec::new(),
-            );
-            assert_eq!(fit.is_ok(), expected, "native tank at {x}: {fit:?}");
-            if !expected {
-                assert!(fit.unwrap_err().contains("Detached from chassis"));
+        for asset in [tank, find("battpack1.txt")] {
+            editor.pending = Some(asset.key.clone());
+            editor.selected_socket = default_socket(&asset.model);
+            let part = candidate(&editor, &catalog, &pick, None).unwrap();
+            let (pose, model) = freeze_candidate(&editor, &catalog, part.clone()).unwrap();
+            let shell = &editor
+                .document
+                .robot
+                .chassis
+                .model
+                .as_ref()
+                .unwrap()
+                .objects[0];
+            let wall = shell.positions().map(|p| p.x).reduce(f32::max).unwrap();
+            let center = Center::from_model(&model.model, pose).unwrap().point;
+            let edge = model
+                .model
+                .objects
+                .iter()
+                .filter(|o| o.visible)
+                .flat_map(|o| o.positions())
+                .map(|p| pose.transform_point3(p).x)
+                .reduce(f32::min)
+                .unwrap();
+            for (x, expected) in [
+                (-center.x, true),
+                (wall - edge, false),
+                (wall - edge + 0.03, false),
+            ] {
+                let mut placed = part.clone();
+                placed.mounting.position += Vec3::new(x, 0.75 - center.y, -center.z);
+                let (pose, resolved) = freeze_candidate(&editor, &catalog, placed.clone()).unwrap();
+                let fit = validate_using(
+                    &editor,
+                    &catalog,
+                    &placed,
+                    pose,
+                    &resolved.model,
+                    None,
+                    Some(&hollow),
+                    &catalog.collisions,
+                    &mut Vec::new(),
+                );
+                assert_eq!(fit.is_ok(), expected, "{} at {x}: {fit:?}", asset.name());
+                if !expected {
+                    assert!(fit.unwrap_err().contains("Outside chassis"));
+                }
             }
         }
         editor.document.robot.chassis = original_chassis;

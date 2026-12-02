@@ -1,6 +1,7 @@
 //! Multiplayer entry point. Exhibition remains a separate single-player workflow.
 mod browser;
 pub(crate) mod check;
+mod contacts;
 pub(crate) mod prediction;
 mod service;
 mod ui;
@@ -15,7 +16,7 @@ use arena_net::{
     session::*,
 };
 use arena_net_io::{
-    native::{HostInvite, JoinTarget, Publication},
+    native::{Contact, HostInvite, JoinTarget, Publication},
     session::{Notice, Request},
 };
 use bevy::prelude::*;
@@ -63,6 +64,18 @@ struct PendingReady {
     wanted: bool,
 }
 
+#[derive(Clone, Copy)]
+enum JoinRoute {
+    Lan(SocketAddr),
+    Internet(JoinTarget),
+}
+
+struct ListedLobby {
+    ad: arena_net_io::udp::Advertisement,
+    lan: Option<SocketAddr>,
+    internet: Option<Contact>,
+}
+
 #[derive(Resource)]
 pub(crate) struct Multiplayer {
     service: Option<service::Service>,
@@ -73,9 +86,8 @@ pub(crate) struct Multiplayer {
     join_iroh: bool,
     join_input: String,
     invite: Option<HostInvite>,
-    cached_invite: Option<HostInvite>,
     publication: Option<Publication>,
-    copied_endpoint: bool,
+    copied_invite: bool,
     pub host: bool,
     pub local: usize,
     pub epoch: u64,
@@ -96,8 +108,10 @@ pub(crate) struct Multiplayer {
     picker_team: String,
     picker_bot: Option<usize>,
     bots: BTreeMap<Digest, Arc<arena_core::robot::RobotDefinition>>,
-    server_list: BTreeMap<SocketAddr, arena_net_io::udp::Advertisement>,
-    selected_server: Option<SocketAddr>,
+    server_list: BTreeMap<u64, ListedLobby>,
+    store: Option<contacts::Store>,
+    known: BTreeMap<String, Contact>,
+    saved_invite: Option<HostInvite>,
     search: SearchState,
     name: String,
     ip: String,
@@ -129,9 +143,8 @@ impl Default for Multiplayer {
             join_iroh: false,
             join_input: String::new(),
             invite: None,
-            cached_invite: None,
             publication: None,
-            copied_endpoint: false,
+            copied_invite: false,
             host: false,
             local: 0,
             epoch: 0,
@@ -160,7 +173,9 @@ impl Default for Multiplayer {
             picker_bot: None,
             bots: BTreeMap::new(),
             server_list: BTreeMap::new(),
-            selected_server: None,
+            store: None,
+            known: BTreeMap::new(),
+            saved_invite: None,
             search: SearchState::Idle,
             name: "Player".into(),
             ip: "127.0.0.1".into(),
@@ -338,20 +353,63 @@ impl Multiplayer {
     }
     fn refresh_servers(&mut self, started: Duration) {
         self.server_list.clear();
-        self.selected_server = None;
+
         self.status.clear();
         let nonce = arena_net_io::ip::nonce();
-        self.search = match self
-            .service
-            .as_ref()
-            .map(|s| s.send(service::Command::Search(nonce)))
-        {
+        self.search = match self.service.as_ref().map(|s| {
+            s.send(service::Command::Search(
+                nonce,
+                self.known.values().copied().collect(),
+            ))
+        }) {
             Some(Ok(())) => SearchState::Searching { nonce, started },
             Some(Err(e)) => SearchState::Failed(e),
             None => SearchState::Failed("Network worker unavailable".into()),
         };
         self.revision += 1;
     }
+    fn join(&mut self, route: JoinRoute) -> Result<(), String> {
+        let manifest = self
+            .manifest
+            .clone()
+            .ok_or("Compatibility manifest unavailable")?;
+        let settings = self.settings.clone();
+        let command = match route {
+            JoinRoute::Lan(addr) => service::Command::Connect(settings, manifest, addr),
+            JoinRoute::Internet(target) => service::Command::JoinIroh(settings, manifest, target),
+        };
+        self.service
+            .as_ref()
+            .ok_or("Network worker unavailable")?
+            .send(command)?;
+        self.host = false;
+        self.ip_dialog = false;
+        self.join_iroh = matches!(route, JoinRoute::Internet(_));
+        self.screen = Screen::Lobby;
+        self.status = "Joining lobby...".into();
+        self.selected = self.selected.or(Some(0));
+        Ok(())
+    }
+
+    fn invite_to_publish(&self) -> Result<HostInvite, String> {
+        if let Some(store) = &self.store {
+            return store.invite().map_err(|e| e.to_string());
+        }
+        Ok(self
+            .saved_invite
+            .clone()
+            .unwrap_or_else(HostInvite::generate))
+    }
+
+    fn save_invite(&mut self, invite: HostInvite) {
+        if let Some(store) = &self.store
+            && let Err(e) = store.update_invite(&invite)
+        {
+            warn!("Cannot save multiplayer invitation: {e}");
+        }
+        self.saved_invite = Some(invite);
+    }
+
     fn start_host(&mut self, battle: &battle::Session) -> Result<(), String> {
         let manifest = self
             .manifest
@@ -359,12 +417,9 @@ impl Multiplayer {
             .ok_or("Compatibility manifest unavailable")?;
         self.local = 0;
         let robot = self.robot_request(battle, self.selected.unwrap_or(0))?;
+        self.settings.name = Settings::lobby_name(&self.name);
         let settings = self.settings.clone();
-        let command = if let Some(invite) = &self.invite {
-            service::Command::HostIroh(settings, manifest, invite.clone())
-        } else {
-            service::Command::Host(settings, manifest, GAME_PORT)
-        };
+        let command = service::Command::Host(settings, manifest, GAME_PORT);
         let service = self.service.as_ref().ok_or("Network worker unavailable")?;
         service.send(command)?;
         if let Err(e) = service.send(service::Command::Game(robot)) {
@@ -373,12 +428,7 @@ impl Multiplayer {
         }
         self.host = true;
         self.screen = Screen::Lobby;
-        self.status = if let Some(invite) = &self.invite {
-            self.publication = Some(Publication::Publishing(invite.code));
-            "Hosting with iroh".into()
-        } else {
-            format!("Hosting on UDP port {GAME_PORT}")
-        };
+        self.status = "Hosting on LAN".into();
         Ok(())
     }
     fn disconnect(&mut self) {
@@ -391,7 +441,7 @@ impl Multiplayer {
         self.join_iroh = false;
         self.invite = None;
         self.publication = None;
-        self.copied_endpoint = false;
+        self.copied_invite = false;
         self.players.clear();
         self.peers.clear();
         self.start_available = false;
@@ -509,20 +559,23 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
     for dir in ["Components", "Arenas"] {
         crate::content::scan(&options.game_dir.join(dir), &mut files)?;
     }
-    files.sort();
+    let mut relative_files = Vec::new();
     for path in files {
         if path.extension().and_then(|s| s.to_str()).is_some_and(|e| {
             ["txt", "gmf", "gmi", "gma", "py"].contains(&e.to_ascii_lowercase().as_str())
         }) {
-            assets.update(
-                path.strip_prefix(&options.game_dir)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .as_bytes(),
-            );
-            assets.update(&std::fs::read(&path).map_err(|e| e.to_string())?);
+            let name = path
+                .strip_prefix(&options.game_dir)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            relative_files.push((name, path));
         }
+    }
+    relative_files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (name, path) in relative_files {
+        assets.update(name.as_bytes());
+        assets.update(&std::fs::read(path).map_err(|e| e.to_string())?);
     }
     let mut physics = blake3::Hasher::new();
     physics.update(format!("{:?}", config.garage).as_bytes());
@@ -533,7 +586,7 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
         include_str!("../gameplay/spawn.rs"),
         include_str!("../../crates/arena-core/src/mechanism.rs"),
     ] {
-        physics.update(code.as_bytes());
+        physics.update(code.replace("\r\n", "\n").as_bytes());
     }
     Ok(Manifest {
         protocol: arena_net::PROTOCOL,
@@ -545,7 +598,7 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
                 include_str!("../../crates/arena-net-io/src/session.rs"),
                 include_str!("world.rs"),
             ] {
-                h.update(code.as_bytes());
+                h.update(code.replace("\r\n", "\n").as_bytes());
             }
             h.finalize().into()
         },
@@ -579,6 +632,22 @@ fn poll(
         if let Some(arena) = s.arenas.first() {
             net.settings.arena = arena.key.clone();
         }
+        if net.store.is_none() {
+            match contacts::Store::user() {
+                Ok(store) => {
+                    match store.contacts() {
+                        Ok(contacts) => {
+                            for contact in contacts {
+                                net.known.insert(contact.id.to_string(), contact);
+                            }
+                        }
+                        Err(e) => warn!("Cannot load multiplayer contacts: {e}"),
+                    }
+                    net.store = Some(store);
+                }
+                Err(e) => warn!("Cannot open multiplayer contact database: {e}"),
+            }
+        }
         net.service = Some(service::Service::spawn());
         net.refresh_servers(time.elapsed());
     }
@@ -610,10 +679,33 @@ fn poll(
         .unwrap_or_default();
     for event in events {
         match event {
-            service::Event::Found(a, ad) => {
-                if net.search.accepts(ad.nonce) && net.server_list.get(&a) != Some(&ad) {
-                    net.server_list.insert(a, ad);
+            service::Event::Found(route, ad) if net.search.accepts(ad.nonce) => {
+                let listing = net
+                    .server_list
+                    .entry(ad.lobby_id)
+                    .or_insert_with(|| ListedLobby {
+                        ad: ad.clone(),
+                        lan: None,
+                        internet: None,
+                    });
+                let changed = match route {
+                    service::Route::Lan(addr) => listing.lan.replace(addr) != Some(addr),
+                    service::Route::Internet(contact) => {
+                        listing.internet.replace(contact) != Some(contact)
+                    }
+                };
+                if changed || listing.ad != ad {
+                    listing.ad = ad;
                     net.revision += 1;
+                }
+            }
+            service::Event::Found(..) => {}
+            service::Event::Remember(contact) => {
+                net.known.insert(contact.id.to_string(), contact);
+                if let Some(store) = &net.store
+                    && let Err(e) = store.remember(contact)
+                {
+                    warn!("Cannot save multiplayer contact: {e}");
                 }
             }
             service::Event::SearchFinished(nonce, error) => {
@@ -626,6 +718,12 @@ fn poll(
                 if net.error.is_none() {
                     net.error = Some(e);
                 }
+                net.revision += 1;
+            }
+            service::Event::InviteFailed(reason) => {
+                net.invite = None;
+                net.publication = None;
+                net.error = Some(format!("Could not enable Internet invites: {reason}"));
                 net.revision += 1;
             }
             service::Event::Publication(p) => {
@@ -643,7 +741,14 @@ fn poll(
                         "Room code {previous} was already in use. Your new code is {code}."
                     ));
                 }
-                net.cached_invite = net.invite.clone().or(net.cached_invite.clone());
+                if let Some(invite) = net.invite.clone()
+                    && net
+                        .saved_invite
+                        .as_ref()
+                        .is_none_or(|old| old.code != invite.code)
+                {
+                    net.save_invite(invite);
+                }
                 net.publication = Some(p);
                 net.revision += 1;
             }

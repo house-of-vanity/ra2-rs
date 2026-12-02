@@ -118,7 +118,7 @@ fn code_and_endpoint_join_same_match_and_a_collision_preserves_the_first_host() 
     until(origin, &mut [&mut host, &mut guest], wait, |g| {
         g[0].publication == Some(Publication::Ready(code)) && g[1].session.node.players.len() == 2
     });
-    assert!(guest.session.io.links.contains_key(&id));
+    assert!(guest.session.io.iroh.links.contains_key(&id));
 
     let mut collision = HostInvite::generate();
     collision.code = code;
@@ -240,6 +240,44 @@ fn regenerating_a_live_room_preserves_connected_peers_and_endpoint_identity() {
     until(origin, &mut [&mut host, &mut guest], wait, |g| {
         g[0].session.node.players.len() == 2
     });
+    until(origin, &mut [&mut host, &mut guest], wait, |g| {
+        g[1].session.io.iroh.route(HOST).is_some()
+    });
+    let contact = guest.take_joined_contact().unwrap();
+    assert_eq!(
+        contact,
+        Contact {
+            id,
+            code: invite.code
+        }
+    );
+    let runtime = host.runtime.as_ref().unwrap();
+    let lookup = runtime.block_on(async {
+        let addr = room::resolve(&directory(&net).open().await.unwrap(), invite.code)
+            .await
+            .unwrap();
+        let lookup = MemoryLookup::new();
+        lookup.add_endpoint_info(addr);
+        lookup
+    });
+    let probe_endpoint = runtime
+        .block_on(loopback().address_lookup(lookup.clone()).bind())
+        .unwrap();
+    let probe = |host: &NativeGame, contact| {
+        host.runtime.as_ref().unwrap().block_on(async {
+            timeout(
+                Duration::from_secs(5),
+                browse::probe(probe_endpoint.clone(), contact),
+            )
+            .await
+            .unwrap()
+        })
+    };
+    // The browser receives the same lobby ID and host as LAN without consuming a slot.
+    until(origin, &mut [&mut host, &mut guest], wait, |g| {
+        g[0].listing.as_ref().unwrap().borrow().ad == g[0].session.advertisement()
+    });
+    assert_eq!(probe(&host, contact), host.session.advertisement());
     let previous = invite.code;
     invite.regenerate_code();
     assert_ne!(invite.code, previous);
@@ -249,6 +287,16 @@ fn regenerating_a_live_room_preserves_connected_peers_and_endpoint_identity() {
         g[0].publication == Some(Publication::Ready(invite.code))
     });
     assert_eq!(guest.session.node.players.len(), 2);
+    assert!(probe(&host, contact).is_none());
+    let new_contact = Contact {
+        id,
+        code: invite.code,
+    };
+    assert!(probe(&host, new_contact).is_some());
+    assert_eq!(
+        invite.share_text().parse(),
+        Ok(JoinTarget::Known(new_contact))
+    );
     assert_eq!(guest.selected_path(HOST), IrohPath::Direct);
     assert_eq!(
         host.selected_path(guest.session.node.local),
@@ -257,8 +305,8 @@ fn regenerating_a_live_room_preserves_connected_peers_and_endpoint_identity() {
     let mut newcomer = NativeGame::start(
         settings(),
         manifest(),
-        Role::Guest(JoinTarget::Code(invite.code)),
-        loopback(),
+        Role::Guest(JoinTarget::Known(new_contact)),
+        loopback().address_lookup(lookup),
         directory(&net),
     )
     .unwrap();
@@ -268,7 +316,39 @@ fn regenerating_a_live_room_preserves_connected_peers_and_endpoint_identity() {
         wait,
         |g| g.iter().all(|g| g.session.node.players.len() == 3),
     );
-    assert!(newcomer.session.io.links.contains_key(&id));
+    assert!(newcomer.session.io.iroh.links.contains_key(&id));
+    let old_lobby = host.session.advertisement().unwrap().lobby_id;
+    drop(newcomer);
+    drop(guest);
+    drop(probe_endpoint);
+    drop(host);
+
+    // Reopen a new lobby on a different socket with the same persisted invitation.
+    let mut reopened = NativeGame::start(
+        settings(),
+        manifest(),
+        Role::Host(invite.clone()),
+        loopback(),
+        directory(&net),
+    )
+    .unwrap();
+    until(origin, &mut [&mut reopened], wait, |g| {
+        g[0].publication == Some(Publication::Ready(invite.code))
+    });
+    let ad = reopened.runtime.as_ref().unwrap().block_on(async {
+        let addr = room::resolve(&directory(&net).open().await.unwrap(), invite.code)
+            .await
+            .unwrap();
+        let lookup = MemoryLookup::new();
+        lookup.add_endpoint_info(addr);
+        let browser = loopback().address_lookup(lookup).bind().await.unwrap();
+        timeout(Duration::from_secs(8), browse::probe(browser, new_contact))
+            .await
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(ad.occupied, 1);
+    assert_ne!(ad.lobby_id, old_lobby);
 }
 
 #[test]
@@ -325,4 +405,69 @@ fn public_room_code_and_endpoint_id() {
             })
         });
     }
+}
+
+#[test]
+fn live_lan_lobby_accepts_iroh_guest_and_starts_one_match() {
+    let origin = Instant::now();
+    let wait = Duration::from_secs(35);
+    let mut host = NativeGame::lan_host(settings(), manifest(), 0).unwrap();
+    assert!(host.runtime.is_none());
+    let port = host
+        .session
+        .io
+        .lan
+        .as_ref()
+        .unwrap()
+        .address()
+        .unwrap()
+        .port();
+    let udp = UdpIo::bind(PeerId(1), (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    let mut lan = NativeGame::new(settings(), manifest(), PeerId(1), Some(udp)).unwrap();
+    lan.session
+        .set_remote(Address::Lan((Ipv4Addr::LOCALHOST, port).into()));
+    until(origin, &mut [&mut host, &mut lan], wait, |games| {
+        games
+            .iter()
+            .all(|game| game.session.node.players.len() == 2)
+    });
+    let slot = lan.session.node.local;
+    assert!(host.uses_lan(slot));
+    let net = mainline::Testnet::builder(6).build().unwrap();
+    let invite = HostInvite::generate();
+    let code = invite.code;
+    host.start_transport(Role::Host(invite), loopback(), directory(&net))
+        .unwrap();
+    let mut guest = NativeGame::start(
+        settings(),
+        manifest(),
+        Role::Guest(JoinTarget::Code(code)),
+        loopback(),
+        directory(&net),
+    )
+    .unwrap();
+    let mut games = [&mut host, &mut lan, &mut guest];
+    until(origin, &mut games, wait, |games| {
+        games.iter().all(|g| g.session.node.players.len() == 3)
+    });
+    assert_eq!(games[1].session.node.local, slot);
+    assert!(!games[0].uses_lan(games[2].session.node.local));
+    for game in &mut games {
+        select_robot(game, 16_000);
+        game.node().request(Request::Ready(true)).unwrap();
+    }
+    until(origin, &mut games, wait, |g| g[0].session.node.can_start());
+    games[0].node().request(Request::Start).unwrap();
+    until(origin, &mut games, wait, |g| {
+        g.iter()
+            .all(|game| game.session.node.stage == Stage::Loading)
+    });
+    let epoch = games[0].session.node.epoch;
+    for game in &mut games {
+        game.node().request(Request::Loaded(epoch)).unwrap();
+    }
+    until(origin, &mut games, wait, |g| {
+        g.iter()
+            .all(|game| game.session.node.stage == Stage::Playing)
+    });
 }

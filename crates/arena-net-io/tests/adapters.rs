@@ -208,6 +208,8 @@ fn actual_udp_loopback_and_lan_query_use_the_same_bounded_packet_contract() {
     client.query(target, 123).unwrap();
     let ad = Advertisement {
         name: "LAN test".into(),
+        lobby_id: 17,
+        host: "Alice".into(),
         port: a.address().unwrap().port(),
         occupied: 1,
         capacity: 4,
@@ -235,6 +237,8 @@ fn actual_udp_loopback_and_lan_query_use_the_same_bounded_packet_contract() {
 fn discovery_payload_validates_nonce_version_utf8_size_and_capacity() {
     let ad = Advertisement {
         name: "LAN test".into(),
+        lobby_id: 17,
+        host: "Alice".into(),
         port: 1234,
         occupied: 1,
         capacity: 4,

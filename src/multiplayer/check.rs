@@ -171,17 +171,33 @@ fn tick(world: &mut World) {
                 }
             }
             service::Command::Host(settings, _, _) => {
+                assert_eq!(
+                    settings.name,
+                    Settings::lobby_name(&world.resource::<Multiplayer>().name)
+                );
                 h.started = true;
                 h.host.request(Request::Settings(settings)).unwrap();
             }
-            service::Command::HostIroh(settings, _, invite) => {
-                h.started = true;
-                h.host.request(Request::Settings(settings)).unwrap();
+            service::Command::Regenerate(code) => {
+                h.events
+                    .try_send(service::Event::Publication(Publication::Ready(code)))
+                    .unwrap();
+            }
+            service::Command::PublishInvite(invite) => {
+                assert!(h.started);
                 h.events
                     .try_send(service::Event::Publication(Publication::Ready(invite.code)))
                     .unwrap();
             }
-            service::Command::Search(id) => h.search = Some((id, h.frames)),
+            service::Command::Search(id, _) => h.search = Some((id, h.frames)),
+            service::Command::JoinIroh(_, _, JoinTarget::Known(contact)) if h.stage == 117 => {
+                let mut net = world.resource_mut::<Multiplayer>();
+                assert!(matches!(net.screen, Screen::Lobby));
+                assert_eq!(net.server_list[&10].internet, Some(contact));
+                net.screen = Screen::Browse;
+                net.revision += 1;
+                h.stage = 118;
+            }
             service::Command::Stop => {}
             _ => panic!("Unexpected harness command"),
         }
@@ -190,14 +206,29 @@ fn tick(world: &mut World) {
         let age = h.frames - started;
         if age == 3 || age == 10 {
             let addr = SocketAddr::from(([192, 0, 2, age as u8], arena_net::session::GAME_PORT));
+            let host = if age == 3 { "Rivet" } else { "Axle" };
             let ad = arena_net_io::udp::Advertisement {
                 nonce,
-                name: format!("LAN room {age}"),
+                name: Settings::lobby_name(host),
+                host: host.into(),
+                lobby_id: age,
                 port: addr.port(),
                 occupied: 1,
                 capacity: 2,
             };
-            h.events.try_send(service::Event::Found(addr, ad)).unwrap();
+            let invite = HostInvite::generate();
+            let contact = Contact {
+                id: invite.endpoint_id(),
+                code: invite.code,
+            };
+            if age == 3 {
+                h.events
+                    .try_send(service::Event::Found(service::Route::Lan(addr), ad.clone()))
+                    .unwrap();
+            }
+            h.events
+                .try_send(service::Event::Found(service::Route::Internet(contact), ad))
+                .unwrap();
         }
         if age == 120 {
             h.events
@@ -461,10 +492,10 @@ fn inspect(world: &mut World) {
             let state = world.resource::<legacy_ui::State>();
             assert!(state.dialogs.is_empty(), "Refresh opened a modal");
             let rows = &state.cells["server listbox"];
-            assert!(rows[0].label.starts_with("LAN room"));
-            assert!(rows[5].label.starts_with("LAN room"));
-            if let Some(progress) = rows.get(10) {
-                assert_eq!(rows.len(), 11);
+            assert_eq!(rows[0].label, "Axle's Lobby");
+            assert_eq!(rows[4].label, "Rivet's Lobby");
+            if let Some(progress) = rows.get(8) {
+                assert_eq!(rows.len(), 9);
                 assert!(progress.key.is_empty());
                 if h.search_labels.last() != Some(&progress.label) {
                     h.search_labels.push(progress.label.clone());
@@ -475,10 +506,26 @@ fn inspect(world: &mut World) {
                 world.insert_non_send(h);
                 return;
             }
-            assert_eq!(rows.len(), 10);
+            assert_eq!(rows.len(), 8);
+            for row in rows.chunks_exact(4) {
+                assert_eq!(row[0].label, Settings::lobby_name(&row[1].label));
+                assert_eq!(
+                    row[3].label,
+                    if row[0].key == "server:3" {
+                        "LAN / iroh"
+                    } else {
+                        "iroh"
+                    }
+                );
+            }
             assert!(h.search_labels.windows(4).any(
                 |labels| labels == ["Searching.", "Searching..", "Searching...", "Searching."]
             ));
+            click(world, &mut h, "server:10");
+            h.stage = 117;
+        }
+        117 => panic!("Clicking the host row did not submit the join"),
+        118 => {
             click(world, &mut h, "IROH button");
             h.stage = 100;
         }
@@ -547,8 +594,10 @@ fn inspect(world: &mut World) {
             h.stage = 3;
         }
         3 => {
-            click(world, &mut h, "internet radio but");
-            h.stage = 102;
+            assert!(world.resource::<Multiplayer>().invite.is_none());
+            shot(world, &h, "create");
+            click(world, &mut h, "start game button");
+            h.stage = 103;
         }
         102 => {
             let net = world.resource::<Multiplayer>();
@@ -563,10 +612,11 @@ fn inspect(world: &mut World) {
                     .resource::<legacy_ui::Output>()
                     .hits
                     .iter()
-                    .any(|hit| hit.name == "copy endpoint"
-                        && !hit.rect.intersect(hit.clip).is_empty())
+                    .any(
+                        |hit| hit.name == "copy invite" && !hit.rect.intersect(hit.clip).is_empty()
+                    )
             );
-            shot(world, &h, "iroh-create");
+            shot(world, &h, "iroh-lobby");
             h.first_invite = world.resource::<Multiplayer>().invite.clone();
             click(world, &mut h, "regenerate invite");
             h.stage = 116;
@@ -576,18 +626,12 @@ fn inspect(world: &mut World) {
             let previous = h.first_invite.take().unwrap();
             assert_ne!(current.code, previous.code);
             assert_eq!(current.endpoint_id(), previous.endpoint_id());
-            click(world, &mut h, "LAN radio but");
-            h.stage = 103;
+            h.stage = 4;
         }
         103 => {
             assert!(world.resource::<Multiplayer>().invite.is_none());
-            shot(world, &h, "create");
-            click(world, &mut h, "internet radio but");
-            h.stage = 104;
-        }
-        104 => {
-            click(world, &mut h, "start game button");
-            h.stage = 4;
+            click(world, &mut h, "generate invite");
+            h.stage = 102;
         }
         4 => {
             if world.resource::<Multiplayer>().players.len() < 2
@@ -604,7 +648,7 @@ fn inspect(world: &mut World) {
                     .resource::<legacy_ui::Output>()
                     .hits
                     .iter()
-                    .any(|hit| hit.name == "copy endpoint")
+                    .any(|hit| hit.name == "copy invite")
             );
             if !world
                 .resource::<Multiplayer>()

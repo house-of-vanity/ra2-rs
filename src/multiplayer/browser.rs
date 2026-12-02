@@ -7,7 +7,7 @@ use crate::legacy_ui::{
     controls::{Controls, set},
     widgets::visible,
 };
-const WIDTHS: [f32; 5] = [146., 56., 112., 44., 50.];
+const WIDTHS: [f32; 4] = [157., 114., 61., 76.];
 pub(super) fn build(
     net: &Multiplayer,
     assets: &LegacyAssets,
@@ -16,7 +16,7 @@ pub(super) fn build(
 ) -> Result<(), String> {
     let c = Controls(assets);
     let mut root = (*assets.widget("multiplayer/multiplayer.gib")?).clone();
-    crate::legacy_ui::widgets::remove(&mut root,"Gamespy Logo [Image]");
+    crate::legacy_ui::widgets::remove(&mut root, "Gamespy Logo [Image]");
     for name in [
         "LAN Internet grp",
         "list grp",
@@ -31,14 +31,13 @@ pub(super) fn build(
         c.text_field("screen name", [160., 96., 264., 24.])?,
         c.label("", "Used in every multiplayer match", 444., 112.),
         c.panel("LAN panel", [64., 144., 440., 352.], vec![]),
-        c.label("", "Local Network", 80., 170.),
+        c.label("", "Available matches", 80., 170.),
         c.button("Refresh button", "Refresh", [390., 154., 98., 24.])?,
-        c.label("", "Available matches on your network", 80., 198.),
+        c.label("", "Click a lobby to join", 80., 198.),
         c.table("heading grid", [80., 214., 408., 24.], &WIDTHS, true),
         c.panel("server table background", [80., 238., 408., 176.], vec![]),
         c.table("server listbox", [80., 238., 408., 176.], &WIDTHS, false),
         c.button("IP connect button", "Connect by IP", [80., 449., 138., 28.])?,
-        c.button("Join game button", "Join Selected", [350., 449., 138., 28.])?,
         c.panel("invite panel", [520., 144., 216., 160.], vec![]),
         c.label("", "Join a friend", 536., 170.),
         c.label("", "Have a room code?", 536., 201.),
@@ -56,7 +55,7 @@ pub(super) fn build(
     ];
     let mut hint = c.label(
         "",
-        "Use a room code for Internet play, or an IP address for a direct connection.",
+        "Hosts you have joined by invitation appear here when their lobby is open.",
         64.,
         527.,
     );
@@ -70,7 +69,7 @@ pub(super) fn build(
     state.values.insert("screen name".into(), net.name.clone());
     state.cells.insert(
         "heading grid".into(),
-        ["Game", "Players", "Address", "Port", "Link"]
+        ["Lobby", "Host", "Players", "Link"]
             .into_iter()
             .map(|label| Cell {
                 label: label.into(),
@@ -78,30 +77,38 @@ pub(super) fn build(
             })
             .collect(),
     );
-    let mut rows: Vec<Cell> = net
-        .server_list
-        .iter()
-        .flat_map(|(addr, ad)| {
-            let selected = net.selected_server == Some(*addr);
-            [
-                ad.name.clone(),
+    let mut listings: Vec<_> = net.server_list.values().collect();
+    listings.sort_by_key(|l| (l.ad.name.to_lowercase(), l.ad.lobby_id));
+    let mut rows = Vec::new();
+    for group in listings.chunk_by(|a, b| a.ad.name.eq_ignore_ascii_case(&b.ad.name)) {
+        for (index, lobby) in group.iter().enumerate() {
+            let ad = &lobby.ad;
+            let name = if group.len() == 1 {
+                ad.name.clone()
+            } else {
+                format!("{} #{}", ad.name, index + 1)
+            };
+            let link = match (lobby.lan, lobby.internet) {
+                (Some(_), Some(_)) => "LAN / iroh",
+                (Some(_), None) => "LAN",
+                _ => "iroh",
+            };
+            let labels = [
+                name,
+                ad.host.clone(),
                 format!("{}/{}", ad.occupied, ad.capacity),
-                addr.ip().to_string(),
-                addr.port().to_string(),
-                "LAN".into(),
-            ]
-            .into_iter()
-            .map(move |label| Cell {
-                key: format!("server:{addr}"),
+                link.into(),
+            ];
+            rows.extend(labels.into_iter().map(|label| Cell {
+                key: format!("server:{}", ad.lobby_id),
                 label,
-                selected,
                 ..default()
-            })
-        })
-        .collect();
+            }));
+        }
+    }
     let progress = match &net.search {
         SearchState::Searching { .. } => Some(format!("Searching{}", ".".repeat(dots))),
-        SearchState::Finished if rows.is_empty() => Some("No LAN games found".into()),
+        SearchState::Finished if rows.is_empty() => Some("No open lobbies found".into()),
         SearchState::Failed(_) => Some("Search unavailable".into()),
         _ => None,
     };
@@ -111,14 +118,8 @@ pub(super) fn build(
         rows.push(Cell { label, ..default() });
     }
     state.cells.insert("server listbox".into(), rows);
-    if net
-        .selected_server
-        .is_none_or(|addr| !net.server_list.contains_key(&addr))
-    {
-        state.disabled.insert("Join game button".into());
-    }
     let status = match &net.search {
-        SearchState::Failed(reason) => format!("LAN search failed: {reason}"),
+        SearchState::Failed(reason) => format!("Search failed: {reason}"),
         _ => net.status.clone(),
     };
     let mut status_widget = c.label("status", &status, 80., 435.);

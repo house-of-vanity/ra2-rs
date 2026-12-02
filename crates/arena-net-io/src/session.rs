@@ -249,6 +249,7 @@ impl Node {
             Request::Alias(alias) => {
                 Control::Alias(alias.clone()).validate()?;
                 if self.local == HOST {
+                    self.settings.name = Settings::lobby_name(&alias);
                     self.players.get_mut(&0).ok_or(Error::Phase)?.alias = alias;
                     self.roster()?;
                 } else {

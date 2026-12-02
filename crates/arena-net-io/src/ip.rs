@@ -18,6 +18,9 @@ pub fn nonce() -> u64 {
 pub trait SocketIo: arena_net::transport::DatagramIo {
     type Address: Copy + Ord;
     const MTU: usize = arena_net::transport::MTU;
+    fn mtu(&self, _address: Self::Address) -> usize {
+        Self::MTU
+    }
     fn raw_send(&self, address: Self::Address, bytes: &[u8]) -> std::io::Result<usize>;
     fn take_unadmitted(&mut self) -> Vec<(Self::Address, Vec<u8>)>;
     fn set_local(&mut self, local: PeerId);
@@ -54,7 +57,7 @@ pub struct Connection<T: SocketIo = UdpIo> {
     nonce: u64,
     started: u64,
     last_hello: u64,
-    discovery: Option<(Discovery, u16)>,
+    pub(crate) discovery: Option<(Discovery, u16)>,
     admissions: BTreeMap<T::Address, (u64, u8, SessionId)>,
 }
 fn raw(c: &Control) -> Result<Vec<u8>> {
@@ -225,8 +228,12 @@ impl<T: SocketIo> Connection<T> {
                         ((crate::ip::nonce() as u128) << 64) | crate::ip::nonce() as u128,
                     );
                     self.io.add_route(PeerId(slot as u64), address)?;
-                    self.node
-                        .add_peer_with_mtu(PeerId(slot as u64), session, now, T::MTU)?;
+                    self.node.add_peer_with_mtu(
+                        PeerId(slot as u64),
+                        session,
+                        now,
+                        self.io.mtu(address),
+                    )?;
                     self.admissions.insert(address, (nonce, slot, session));
                     self.io
                         .raw_send(
@@ -250,8 +257,12 @@ impl<T: SocketIo> Connection<T> {
                     self.node.local = PeerId(slot as u64);
                     self.io.set_local(self.node.local);
                     self.io.add_route(HOST, address)?;
-                    self.node
-                        .add_peer_with_mtu(HOST, SessionId(session), now, T::MTU)?;
+                    self.node.add_peer_with_mtu(
+                        HOST,
+                        SessionId(session),
+                        now,
+                        self.io.mtu(address),
+                    )?;
                 }
                 Control::Reject { nonce, reason }
                     if self.remote == Some(address) && nonce == self.nonce =>
@@ -272,19 +283,29 @@ impl<T: SocketIo> Connection<T> {
             self.node.links.contains_key(&PeerId(*slot as u64))
                 && self.io.route(PeerId(*slot as u64)) == Some(*address)
         });
-        if let Some((d, port)) = &self.discovery {
-            let _ = d.answer(
-                &Advertisement {
-                    name: self.node.settings.name.clone(),
-                    port: *port,
-                    occupied: self.node.players.len() as u8,
-                    capacity: self.node.settings.capacity() as u8,
-                    nonce: 0,
-                },
-                self.node.stage == Stage::Lobby,
-            )?;
+        if let Some((discovery, _)) = &self.discovery {
+            discovery.answer_available(self.advertisement().as_ref())?;
         }
         Ok(())
+    }
+
+    pub(crate) fn advertisement(&self) -> Option<Advertisement> {
+        let node = &self.node;
+        if node.local != HOST
+            || node.stage != Stage::Lobby
+            || node.players.len() >= node.settings.capacity()
+        {
+            return None;
+        }
+        Some(Advertisement {
+            lobby_id: self.nonce,
+            host: node.players.get(&0)?.alias.clone(),
+            name: node.settings.name.clone(),
+            port: self.discovery.as_ref().map_or(GAME_PORT, |(_, port)| *port),
+            occupied: node.players.len() as u8,
+            capacity: node.settings.capacity() as u8,
+            nonce: 0,
+        })
     }
 }
 #[cfg(test)]

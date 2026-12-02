@@ -16,20 +16,28 @@ impl GroupedCode {
     ) -> (String, usize, usize) {
         let collapsed = head == anchor;
         let hex = after.trim();
+        let invitation = hex.contains('@');
         let full_hex = hex.len() == self.hex_paste && hex.bytes().all(|c| c.is_ascii_hexdigit());
         let editing_hex =
             before.len() > self.digits + 1 && before.bytes().all(|c| c.is_ascii_hexdigit());
-        if full_hex || editing_hex {
+        if invitation || full_hex || editing_hex {
+            // A copied invite contains the formatted room code followed by @ and the endpoint ID.
+            let keep = |c: &char| c.is_ascii_hexdigit() || invitation && matches!(c, '@' | '-');
+            let limit = if invitation {
+                self.hex_paste + 1 + self.digits + self.digits.saturating_sub(1) / self.group
+            } else {
+                self.hex_paste
+            };
             let value: String = hex
                 .chars()
-                .filter(char::is_ascii_hexdigit)
-                .take(self.hex_paste)
+                .filter(keep)
+                .take(limit)
                 .map(|c| c.to_ascii_lowercase())
                 .collect();
             let position = |p: usize| {
                 after[..after.floor_char_boundary(p.min(after.len()))]
                     .chars()
-                    .filter(char::is_ascii_hexdigit)
+                    .filter(keep)
                     .count()
                     .min(value.len())
             };
@@ -99,6 +107,11 @@ mod tests {
     fn masks_typing_and_paste_preserves_zeroes_and_rejects_junk() {
         assert_eq!(CODE.format("", "00 27 3106", 10, 10, 0).0, "0027-3106");
         assert_eq!(CODE.format("", "dsadasdasd", 10, 10, 0).0, "");
+        let invite = format!("0027-3106@{}", "ab".repeat(32));
+        assert_eq!(
+            CODE.format("", &invite, invite.len(), invite.len(), 0).0,
+            invite
+        );
         let (value, head, _) = CODE.format("1234", "12345", 5, 5, 4);
         assert_eq!((value.as_str(), head), ("1234-5", 6));
         assert_eq!(CODE.format("", "1234567890", 10, 10, 0).0, "1234-5678");

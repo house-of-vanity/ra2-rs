@@ -504,15 +504,14 @@ pub fn run(
         48 => {
             assert!(fit_map.anchor.unwrap().y > check.part_point.y + 0.07);
             shot(&mut commands, "height-map-raised");
-            assert!(!editor.minimap_follows_camera && !editor.minimap_pinned);
+            assert!(!editor.minimap_pinned);
             check.map_button = map_button();
             check.window_size = window.1.resolution.physical_size();
             click(&mut events, super::guides::PIN);
-            click(&mut events, super::guides::ORIENTATION);
             view.yaw += 1.1;
         }
         49 => {
-            assert!(editor.minimap_follows_camera && editor.minimap_pinned);
+            assert!(editor.minimap_pinned);
             assert_eq!(map_button(), check.map_button);
             window.1.resolution.set_physical_resolution(800, 600);
         }
@@ -521,7 +520,6 @@ pub fn run(
             assert_eq!(map_button(), check.map_button);
             assert!(fit_map.anchor.is_some());
             shot(&mut commands, "height-map-camera-small");
-            click(&mut events, super::guides::ORIENTATION);
             click(&mut events, "components button");
         }
         51 => {
@@ -531,7 +529,6 @@ pub fn run(
                 .1
                 .resolution
                 .set_physical_resolution(check.window_size.x, check.window_size.y);
-            assert!(!editor.minimap_follows_camera);
             assert_eq!(map_button(), check.map_button);
             assert!(editor.pending.is_none() && editor.minimap_pinned);
             assert!(output.hits.iter().any(|h| h.name == super::guides::PIN));
@@ -539,16 +536,7 @@ pub fn run(
         }
         52 => {
             assert!(!editor.minimap_pinned);
-            let pin = output
-                .hits
-                .iter()
-                .find(|h| h.name == super::guides::PIN)
-                .unwrap();
-            let region = output.regions["3d component placeholder"];
-            assert!(
-                editor.minimap_folded
-                    && (pin.rect.center().x - region.min.x) / region.width() < 0.14
-            );
+            assert_eq!(map_button(), check.map_button);
             assert!(output.hits.iter().any(|h| h.name == super::guides::FIT));
             click(&mut events, super::guides::FIT);
             let board = catalog

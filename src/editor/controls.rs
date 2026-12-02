@@ -89,7 +89,6 @@ fn rotate_attach_by_drag(editor: &mut Editor, delta: f32) {
 
 fn select_component(editor: &mut Editor, catalog: &Catalog, key: &str, preserve_socket: bool) {
     editor.catalog_selection = true;
-    editor.minimap_folded = false;
     let family = catalog
         .styles_for(key)
         .first()
@@ -336,7 +335,6 @@ fn commit_placement(editor: &mut Editor, component: RobotComponent) -> Result<()
 }
 pub(super) fn begin_move(editor: &mut Editor, catalog: &Catalog) -> Result<(), String> {
     editor.auto_position_focus = false;
-    editor.minimap_folded = false;
     let index = editor
         .selected
         .filter(|i| *i > 0)
@@ -628,7 +626,6 @@ fn activate(
         if !matches!(
             name,
             super::guides::PIN
-                | super::guides::ORIENTATION
                 | super::guides::FIT
                 | super::guides::help::TOGGLE
                 | super::guides::help::BODY
@@ -931,7 +928,6 @@ fn activate(
         "weapons button" => editor.category = "weapons".into(),
         "extras button" => editor.category = "extras".into(),
         "attach button" => {
-            editor.minimap_folded = false;
             editor.moving = None;
             if editor.document.robot.chassis.model.is_none() {
                 return Err("Build a chassis before attaching components".into());
@@ -950,18 +946,11 @@ fn activate(
             remove_selected(editor)?;
         }
         super::guides::help::TOGGLE => editor.placement_help_open = !editor.placement_help_open,
-        super::guides::ORIENTATION => {
-            editor.minimap_follows_camera = !editor.minimap_follows_camera
-        }
         super::guides::PIN => {
             editor.minimap_pinned = !editor.minimap_pinned;
-            editor.minimap_folded = !editor.minimap_pinned;
         }
         super::guides::FIT => {
             editor.show_fit_areas = !editor.show_fit_areas;
-            if editor.show_fit_areas {
-                editor.minimap_folded = false;
-            }
         }
         super::guides::help::BODY => return Ok(()),
         "snapshot button" => editor.snapshot_requested = true,
@@ -1097,9 +1086,7 @@ fn activate(
                         begin_move(editor, catalog)?;
                     } else {
                         editor.selected = hit;
-                        if hit.is_some() {
-                            editor.minimap_folded = false;
-                        }
+
                         editor.preview_burst_end = false;
                     }
                     return Ok(());
@@ -1361,7 +1348,6 @@ pub(super) fn input(
             "3d component placeholder"
                 | "component 3d preview"
                 | super::guides::help::TOGGLE
-                | super::guides::ORIENTATION
                 | super::guides::PIN
                 | super::guides::FIT
                 | super::guides::help::BODY
@@ -1389,9 +1375,7 @@ pub(super) fn input(
         }
     } else if ui.focused.is_empty() {
         let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-        if keys.any_just_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
-            editor.minimap_folded = false;
-        }
+
         if ctrl
             && keys.just_pressed(KeyCode::KeyA)
             && editor.mode == Mode::Components

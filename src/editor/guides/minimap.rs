@@ -99,6 +99,12 @@ impl Frame {
     }
 }
 
+/// Chassis-local views: nose up in plan, nose right in profile.
+pub(super) fn diagram_axes(heading: f32) -> [Vec3; 2] {
+    let orientation = Quat::from_rotation_y(-heading);
+    [orientation * Vec3::X, orientation * Vec3::NEG_Z]
+}
+
 pub(super) fn project(p: Vec3, right: Vec3, top: bool) -> Vec2 {
     Vec2::new(
         p.dot(right),
@@ -349,19 +355,13 @@ mod tests {
     }
 
     #[test]
-    fn fixed_views_follow_robot_heading_and_camera_views_follow_orbit() {
-        let heading = 0.67;
-        let front = Quat::from_rotation_y(-heading) * Vec3::NEG_Z;
-        for yaw in [0.0, -0.5, 1.75] {
-            let camera = Quat::from_rotation_y(yaw);
-            let [top, side] = super::super::diagram_axes(false, heading, camera);
-            assert!(project(front, top, true).abs_diff_eq(Vec2::NEG_Y, 1e-5));
-            assert!(project(front, side, false).abs_diff_eq(Vec2::X, 1e-5));
-            assert_eq!(project(Vec3::Y, side, false), Vec2::NEG_Y);
-            assert_eq!(
-                super::super::diagram_axes(true, heading, camera),
-                [camera * Vec3::X; 2]
-            );
+    fn diagrams_keep_the_nose_up_in_plan_and_right_in_profile() {
+        for heading in [0., 0.67, -1.5, std::f32::consts::PI] {
+            let nose = Quat::from_rotation_y(-heading) * Vec3::NEG_Z;
+            let [plan, profile] = diagram_axes(heading);
+            assert!(project(nose, plan, true).abs_diff_eq(Vec2::NEG_Y, 1e-5));
+            assert!(project(nose, profile, false).abs_diff_eq(Vec2::X, 1e-5));
+            assert_eq!(project(Vec3::Y, profile, false), Vec2::NEG_Y);
         }
     }
 

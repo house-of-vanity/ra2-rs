@@ -17,6 +17,10 @@ pub struct Settings {
     pub weight: Option<u8>,
 }
 impl Settings {
+    pub fn lobby_name(host: &str) -> String {
+        let host = host.trim();
+        format!("{}'s Lobby", if host.is_empty() { "Player" } else { host })
+    }
     pub fn validate(&self) -> Result<()> {
         if self.name.is_empty()
             || self.name.len() > 96
