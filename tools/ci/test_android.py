@@ -21,6 +21,12 @@ class AndroidTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 android.version_name(bad)
 
+    def test_release_candidates_are_a_separate_app_and_pointer(self):
+        self.assertEqual(android.package_for("0.1.0-rc6"), "cy.hexor.ra2rs.rc")
+        self.assertEqual(android.package_for("0.1.0"), "cy.hexor.ra2rs")
+        self.assertEqual(android.pointer_for("0.1.0-rc6"), "latest-rc.json")
+        self.assertEqual(android.pointer_for("0.1.0"), "latest.json")
+
     def test_ranges(self):
         with self.assertRaises(ValueError):
             android.version_code("2.0.0")

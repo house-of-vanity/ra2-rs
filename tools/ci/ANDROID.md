@@ -13,7 +13,7 @@ tag v0.1.0-rc6 ──► android.yml ──OIDC──► repo.hexor.cy  binaries
                                                                  signs the index, serves /fdroid/repo
 ```
 
-* Application id `cy.hexor.ra2rs`, `versionName` = Cargo version, `versionCode` from
+* Application id `cy.hexor.ra2rs` (shown as **BobotArena2**; release candidates are `cy.hexor.ra2rs.rc`, **BobotArena2 RC**), `versionName` = Cargo version, `versionCode` from
   `tools/ci/android.py` (`0.1.0-rc6` → `1000006`; a stable `0.1.0` sorts after all its rcs).
 * Game content is the same SHA-256-pinned ZIP the desktop installers use.
 * Auth is OIDC, like `playtest.yml`: the job uses environment `android`, audience

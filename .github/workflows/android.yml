@@ -89,7 +89,9 @@ jobs:
           ANDROID_KEY_ALIAS: ra2-release
         run: |
           version=${RELEASE_TAG#v}
+          # Release candidates are a separate app (cy.hexor.ra2rs.rc) so F-Droid lists them apart.
           export PACKAGE=cy.hexor.ra2rs
+          case "$version" in *-rc*) export PACKAGE=cy.hexor.ra2rs.rc APP_LABEL="BobotArena2 RC" ;; esac
           export VERSION_NAME="$version"
           export VERSION_CODE=$(python -c "import sys; sys.path.insert(0, 'tools/ci'); import android; print(android.version_code('$version'))")
           bash tools/android/build-apk.sh

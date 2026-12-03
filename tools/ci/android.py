@@ -23,6 +23,15 @@ def _playtest():
     return module
 
 
+def package_for(version):
+    """Release candidates are a separate app so F-Droid lists them apart from stable builds."""
+    return PACKAGE + (".rc" if "-rc" in version else "")
+
+
+def pointer_for(version):
+    return "latest-rc.json" if "-rc" in version else "latest.json"
+
+
 def version_name(tag):
     match = re.fullmatch(
         r"v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc[1-9][0-9]*)?)", tag)
@@ -97,7 +106,7 @@ def verify(apk, tag):
                                       text=True, errors="replace")
     manifest = re.search(
         r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
-    expected = (PACKAGE, str(version_code(version)), version)
+    expected = (package_for(version), str(version_code(version)), version)
     if not manifest or manifest.groups() != expected:
         raise ValueError(f"Unexpected APK identity {manifest and manifest.groups()}, expected {expected}")
     if "arm64-v8a" not in badging:
@@ -106,7 +115,7 @@ def verify(apk, tag):
     found = signer(apk)
     if wanted and found != wanted:
         raise ValueError("The APK is signed with an unexpected key")
-    print(f"{apk.name}: {PACKAGE} {version} ({version_code(version)}) signed by {found}")
+    print(f"{apk.name}: {package_for(version)} {version} ({version_code(version)}) signed by {found}")
     return version, found
 
 
@@ -141,7 +150,7 @@ def publish(apk, tag):
     checksum = playtest.digest(staged)
     directory = f"{base}/{PREFIX}/{quote(tag)}"
     release = {
-        "packageName": PACKAGE, "version": version, "versionCode": version_code(version),
+        "packageName": package_for(version), "version": version, "versionCode": version_code(version),
         "tag": tag, "file": name, "url": f"{directory}/{quote(name)}",
         "size": staged.stat().st_size, "sha256": checksum, "signerSha256": found,
         "commit": os.environ.get("GITHUB_SHA"),
@@ -154,8 +163,9 @@ def publish(apk, tag):
         playtest.upload(path, f"{directory}/{quote(path.name)}", token)
         print(f"Published {path.name}")
     # The F-Droid publisher polls this pointer; move it only once the APK is in place.
-    put_replaceable(stage / "release.json", f"{base}/{PREFIX}/latest.json", token)
-    print("Updated latest.json")
+    pointer = pointer_for(version)
+    put_replaceable(stage / "release.json", f"{base}/{PREFIX}/{pointer}", token)
+    print(f"Updated {pointer}")
 
 
 if __name__ == "__main__":

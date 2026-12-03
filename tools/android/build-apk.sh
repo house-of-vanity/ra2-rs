@@ -3,7 +3,7 @@
 #   tools/android/build-apk.sh [--install]
 # Env: ANDROID_HOME, ANDROID_NDK_HOME, PROFILE (release|dev, default release),
 #      CONTENT_ZIP (default build/ra2-playtest-content.zip)
-# Release builds (CI): PACKAGE (application id), VERSION_NAME, VERSION_CODE, and a signing key
+# Release builds (CI): PACKAGE (application id), APP_LABEL, VERSION_NAME, VERSION_CODE, and a signing key
 #      ANDROID_KEYSTORE / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS. Without a keystore the
 #      APK is signed with the local debug key.
 set -euo pipefail
@@ -41,7 +41,12 @@ SO=target/aarch64-linux-android/$PDIR/libra2_rs.so
 [ -f "$SO" ] || { echo "Missing $SO"; exit 1; }
 
 rm -rf "$OUT"; mkdir -p "$OUT"
-"$BT/aapt2$EXT" link -o "$OUT/base.apk" -I "$JAR" --manifest tools/android/AndroidManifest.xml \
+MANIFEST=tools/android/AndroidManifest.xml
+if [ -n "${APP_LABEL:-}" ]; then
+  MANIFEST="$OUT/AndroidManifest.xml"
+  sed "s|android:label=\"[^\"]*\"|android:label=\"$APP_LABEL\"|" tools/android/AndroidManifest.xml > "$MANIFEST"
+fi
+"$BT/aapt2$EXT" link -o "$OUT/base.apk" -I "$JAR" --manifest "$MANIFEST" \
   --min-sdk-version 29 --target-sdk-version 34   --version-code "${VERSION_CODE:-1}" --version-name "${VERSION_NAME:-0.1.0-poc}"   ${PACKAGE:+--rename-manifest-package "$PACKAGE"}
 echo "$ACTUAL" > "$OUT/content.id"
 "$PY" - "$OUT" "$SO" "$CONTENT" <<'PYEOF'
