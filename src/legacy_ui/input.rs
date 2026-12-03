@@ -5,6 +5,19 @@ use bevy::{
     prelude::*,
 };
 
+/// Input-device specific double-click tolerance. Absent (desktop) means the original values.
+#[derive(Resource, Clone, Copy)]
+pub(crate) struct DoubleClickTuning {
+    pub interval_scale: f32,
+    pub slop_scale: f32,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Clock<'w> {
+    time: Res<'w, Time<Real>>,
+    tuning: Option<Res<'w, DoubleClickTuning>>,
+}
+
 #[derive(Default)]
 pub struct Drag {
     name: String,
@@ -29,7 +42,7 @@ pub fn input(
     options: Res<crate::Options>,
     windows: Query<(Entity, &Window)>,
     mut commands: Commands,
-    time: Res<Time<Real>>,
+    clock: Clock,
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut keyboard: MessageReader<KeyboardInput>,
@@ -69,7 +82,14 @@ pub fn input(
         wheel.clear();
         return;
     }
-    let now = time.elapsed();
+    if std::mem::take(&mut state.touch_suppress_click) {
+        // A second finger joined: the first finger's release must not activate anything.
+        drag.moved = true;
+    }
+    let now = clock.time.elapsed();
+    let (interval_scale, slop_scale) = clock
+        .tuning
+        .map_or((1.0, 1.0), |t| (t.interval_scale, t.slop_scale));
     let cursor = window
         .cursor_position()
         .map(|p| (p - output.origin) / output.scale);
@@ -169,8 +189,8 @@ pub fn input(
                     state.edit.focus(&hit.name, &field.value);
                     let double = drag.last_click.as_ref().is_some_and(|(name, at, point)| {
                         *name == hit.name
-                            && now.saturating_sub(*at).as_millis() < 400
-                            && point.distance(p) <= 4.
+                            && now.saturating_sub(*at).as_millis() as f32 <= 400. * interval_scale
+                            && point.distance(p) <= 4. * slop_scale
                     });
                     let at = field.pick(p);
                     state.edit.select_to(at, extend);
@@ -209,8 +229,8 @@ pub fn input(
                             previous == button
                                 && page == nav.page
                                 && name == drag.name
-                                && now.saturating_sub(at).as_millis() <= 500
-                                && point.distance(p) <= 5.
+                                && now.saturating_sub(at).as_millis() as f32 <= 500. * interval_scale
+                                && point.distance(p) <= 5. * slop_scale
                         },
                     );
                     if !double {

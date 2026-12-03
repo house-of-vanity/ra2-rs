@@ -163,6 +163,10 @@ impl WiringAnalysis {
         }
     }
 
+    /// Car-like chassis: turning needs the wheels to roll.
+    pub fn has_steering(&self) -> bool {
+        !self.steering.is_empty()
+    }
     /// Number of wheel joints whose direction could be inferred.
     #[cfg(test)]
     pub fn wheel_count(&self) -> usize {

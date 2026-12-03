@@ -1,6 +1,6 @@
 //! Original Exhibition workflow. Rules and articulated robots live in reusable modules.
 mod ai;
-mod ai_controls;
+pub(crate) mod ai_controls;
 mod ai_obstacles;
 mod ai_tactics;
 #[cfg(test)]
@@ -540,6 +540,7 @@ pub(crate) fn lifecycle(
         && playing
         && let Some(robot) = &player.document
     {
+        crate::touch::demand(robot, player.rig.as_ref(), player.bodies.first().copied());
         let input = crate::editor::controls::samples(robot, &keys, true);
         let mut next = player.controls.evaluate(robot, &input);
         for (n, old) in next.iter_mut().zip(&player.commands) {

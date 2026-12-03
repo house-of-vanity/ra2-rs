@@ -224,6 +224,19 @@ impl Scene {
                     .chain()
                     .before(PhysicsSet::SyncBackend),
             );
+        // The prediction world is stepped several times per frame; on a phone the thread
+        // hand-offs of the multi-threaded executor cost far more than the systems themselves.
+        #[cfg(target_os = "android")]
+        {
+        macro_rules! single {
+            ($($label:expr),*) => {$(
+                app.edit_schedule($label, |s| {
+                    s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+                });
+            )*};
+        }
+        single!(First, PreUpdate, Update, PostUpdate, Last);
+        }
         let mut sim = RapierContextSimulation::default();
         sim.integration_parameters = source.integration;
         let mut config = source.configuration;

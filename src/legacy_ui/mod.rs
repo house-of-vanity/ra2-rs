@@ -6,6 +6,7 @@ pub(crate) mod controls;
 pub(crate) mod floating;
 mod font;
 mod input;
+pub(crate) use input::DoubleClickTuning;
 pub(crate) mod input_filter;
 pub mod layout;
 pub(crate) mod robot_picker;
@@ -54,6 +55,26 @@ pub struct FloatingText {
 }
 #[derive(Resource, Default)]
 pub struct State {
+    /// True while a single finger drives the pointer: 3D views then orbit on a plain drag.
+    pub touch_pointer: bool,
+    /// Set by the workshop while a part is being placed: touch then drags the part and a
+    /// two-finger twist rotates it instead of orbiting the camera.
+    pub touch_placing: bool,
+    /// Radians of two-finger twist not yet consumed by the consumer (workshop placement).
+    pub touch_twist: f32,
+    /// Screen pixels of vertical two-finger drag (held mode) not yet applied as part height.
+    pub touch_height: f32,
+    /// Window-space (logical px) position of the part being placed, if known: touch moves the
+    /// part relative to it instead of jumping under the finger.
+    pub touch_anchor: Option<Vec2>,
+    /// Window-space rectangle (min, max) of the placement view; touches inside it are relative.
+    pub touch_region: Option<[Vec2; 2]>,
+    /// Set by touch to stop the pending release from counting as a click.
+    pub touch_suppress_click: bool,
+    /// Window-space point of a completed single-finger tap in the placement view.
+    pub touch_tap: Option<Vec2>,
+    /// Short label of the active two-finger placement mode, for the on-screen badge.
+    pub touch_mode: &'static str,
     pub root: Option<Arc<Widget>>,
     pub slots: BTreeMap<String, Arc<Widget>>,
     pub dialogs: Vec<Arc<Widget>>,
@@ -253,6 +274,7 @@ fn setup(
         targets: BTreeMap::new(),
     });
 }
+pub static PAINTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 #[allow(clippy::too_many_arguments, reason = "Legacy UI rendering resources")]
 fn paint(
     mut commands: Commands,
@@ -307,6 +329,7 @@ fn paint(
     {
         return;
     }
+    PAINTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     for entity in [output.root, output.viewport_root] {
         if let Ok(mut node) = nodes.get_mut(entity) {
             node.left = px(origin.x);

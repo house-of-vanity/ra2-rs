@@ -73,6 +73,8 @@ pub(super) enum Route {
 pub(super) enum Event {
     Game(Notice),
     Found(Route, Advertisement),
+    /// Round trip of a LAN answer, in milliseconds, for the lobby with this id.
+    Ping(u64, u32),
     Remember(Contact),
     SearchFinished(u64, Option<String>),
     Input(u8, Wiring),
@@ -87,6 +89,7 @@ struct LanSearch {
     nonce: u64,
     started: Instant,
     next_probe: Duration,
+    last_probe: Duration,
 }
 impl LanSearch {
     fn start(nonce: u64) -> std::io::Result<Self> {
@@ -97,13 +100,17 @@ impl LanSearch {
             nonce,
             started: Instant::now(),
             next_probe: Duration::from_secs(1),
+            last_probe: Duration::ZERO,
         })
     }
     fn poll(&mut self, out: &mpsc::SyncSender<Event>) -> bool {
+        let age = self.started.elapsed();
         for (addr, ad) in self.socket.results(self.nonce) {
+            // Answers come back within milliseconds, so they belong to the latest probe.
+            let ms = (age.saturating_sub(self.last_probe).as_secs_f32() * 1000.0).ceil() as u32;
+            let _ = out.try_send(Event::Ping(ad.lobby_id, ms.max(1)));
             let _ = out.try_send(Event::Found(Route::Lan(addr), ad));
         }
-        let age = self.started.elapsed();
         if age >= Duration::from_secs(3) {
             return true;
         }
@@ -111,6 +118,7 @@ impl LanSearch {
             // Repeat the broadcast so one lost UDP packet does not hide a lobby.
             let _ = self.socket.search(DISCOVERY_PORT, self.nonce);
             self.next_probe = age + Duration::from_secs(1);
+            self.last_probe = age;
         }
         false
     }

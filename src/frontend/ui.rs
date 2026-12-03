@@ -41,10 +41,12 @@ pub(super) fn setup(mut commands: Commands) {
         bevy::picking::Pickable::IGNORE,
         Node {
             position_type: PositionType::Absolute,
-            right: px(9),
-            bottom: px(5),
+            left: px(0),
+            width: percent(100),
+            bottom: percent(6.4),
             ..default()
         },
+        TextLayout::justify(Justify::Center),
         Text::new(concat!("v", env!("CARGO_PKG_VERSION"))),
         TextFont {
             font_size: FontSize::Px(12.0),

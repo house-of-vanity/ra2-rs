@@ -75,6 +75,39 @@ fn swap_controller_positions(robot: &mut RobotDefinition, from: [i32; 2], to: [i
     }
 }
 
+/// Moves the part being placed along its mount normal (Ctrl+move with a mouse, a held
+/// two-finger vertical drag on touch). `delta_y` is the screen-space movement in pixels.
+fn raise_attach(editor: &mut Editor, delta_y: f32) {
+    if editor.floor_snap && delta_y != 0. {
+        if let Some(pick) = &editor.ghost_pick
+            && let Some(pose) = editor.ghost_pose
+            && let Some(model) = &editor.ghost_model
+            && pick.component == 0
+            && let Some(socket) = super::placement::selected_socket(
+                &model.model,
+                editor.selected_socket,
+            )
+        {
+            let frame = pose * socket.transform;
+            editor.attach_offset =
+                frame.transform_point3(Vec3::ZERO).y * frame.z_axis.y.signum();
+        }
+        editor.floor_snap = false;
+        editor.ui_revision += 1;
+    }
+    let vertical_sign = editor
+        .ghost_model
+        .as_ref()
+        .zip(editor.ghost_pose)
+        .and_then(|(m, pose)| {
+            super::placement::selected_socket(&m.model, editor.selected_socket)
+                .map(|s| (pose * s.transform).z_axis.y)
+        })
+        .filter(|&y| y < -0.999)
+        .map_or(1., |_| -1.);
+    editor.attach_offset -= delta_y * 0.005 * vertical_sign;
+}
+
 fn rotate_attach_by_drag(editor: &mut Editor, delta: f32) {
     editor.attach_rotation_remainder += delta * 0.02;
     while editor.attach_rotation_remainder >= ATTACH_ROTATION_STEP {
@@ -1338,6 +1371,66 @@ pub(super) fn input(
         }
         return;
     }
+    // Touch: tell the input adapter whether a part is being placed, and apply the two-finger
+    // twist as a continuous (not stepped) rotation of that part.
+    let placing = editor.pending.is_some() || editor.moving.is_some() || editor.auto_position_focus;
+    if ui.touch_placing != placing {
+        ui.touch_placing = placing;
+    }
+    let (anchor, region) = if placing {
+        let rect = output.regions.get("3d component placeholder").copied();
+        let to_window = |p: Vec2| p * output.scale + output.origin;
+        let anchor = rect.zip(editor.ghost_pose).and_then(|(rect, pose)| {
+            super::guides::project(&view, pose.w_axis.truncate())
+                .map(|p| to_window(rect.min + p * rect.size()))
+        });
+        (anchor, rect.map(|r| [to_window(r.min), to_window(r.max)]))
+    } else {
+        (None, None)
+    };
+    if ui.touch_anchor != anchor {
+        ui.touch_anchor = anchor;
+    }
+    if ui.touch_region != region {
+        ui.touch_region = region;
+    }
+    if let Some(tap) = ui.touch_tap.take() {
+        // A tap in empty space around the robot drops the part and returns to normal viewing;
+        // a tap on the robot body only tries another spot and keeps placing.
+        let point = (tap - output.origin) / output.scale;
+        if placing
+            && let Some(&rect) = output.regions.get("3d component placeholder")
+            && rect.contains(point)
+            && view.placement_pick(point, rect, &editor, &catalog).is_none()
+        {
+            if editor.auto_position_focus {
+                finish_auto_placement(&mut editor);
+            } else {
+                cancel_move(&mut editor);
+            }
+            events.0.retain(|e| {
+                !matches!(e, UiEvent::Activate { name, .. } if name == "3d component placeholder")
+            });
+        }
+    }
+    if ui.touch_height != 0.0 {
+        let delta = std::mem::take(&mut ui.touch_height);
+        if editor.pending.is_some() && editor.ghost_pick.is_some() {
+            raise_attach(&mut editor, delta);
+            if !editor.floor_snap {
+                editor.attach_offset = super::placement::drag::DragBounds::for_editor(&editor)
+                    .offset(&editor, &catalog, editor.attach_offset);
+            }
+            super::placement::update_preview(&mut editor, &catalog, &view);
+        }
+    }
+    if ui.touch_twist != 0.0 {
+        let twist = std::mem::take(&mut ui.touch_twist);
+        if placing && editor.pending.is_some() {
+            editor.attach_angle += twist;
+            super::placement::update_preview(&mut editor, &catalog, &view);
+        }
+    }
     if lost_window_focus && editor.auto_position_focus {
         finish_auto_placement(&mut editor);
     }
@@ -1575,34 +1668,7 @@ pub(super) fn input(
                         } else if delta.y == 0. && editor.ghost_pose.is_some() {
                             continue;
                         }
-                        if editor.floor_snap && delta.y != 0. {
-                            if let Some(pick) = &editor.ghost_pick
-                                && let Some(pose) = editor.ghost_pose
-                                && let Some(model) = &editor.ghost_model
-                                && pick.component == 0
-                                && let Some(socket) = super::placement::selected_socket(
-                                    &model.model,
-                                    editor.selected_socket,
-                                )
-                            {
-                                let frame = pose * socket.transform;
-                                editor.attach_offset =
-                                    frame.transform_point3(Vec3::ZERO).y * frame.z_axis.y.signum();
-                            }
-                            editor.floor_snap = false;
-                            editor.ui_revision += 1;
-                        }
-                        let vertical_sign = editor
-                            .ghost_model
-                            .as_ref()
-                            .zip(editor.ghost_pose)
-                            .and_then(|(m, pose)| {
-                                super::placement::selected_socket(&m.model, editor.selected_socket)
-                                    .map(|s| (pose * s.transform).z_axis.y)
-                            })
-                            .filter(|&y| y < -0.999)
-                            .map_or(1., |_| -1.);
-                        editor.attach_offset -= delta.y * 0.005 * vertical_sign;
+                        raise_attach(&mut editor, delta.y);
                     } else if let Some(rect) = output.regions.get(&name) {
                         editor.ghost_pick = view
                             .placement_pick(target, *rect, &editor, &catalog)
@@ -1703,8 +1769,14 @@ pub(super) fn input(
                 delta,
                 button,
             } => {
+                // Touch: a one-finger drag orbits unless a part is being placed.
+                let touch_orbit = button == MouseButton::Left
+                    && ui.touch_pointer
+                    && editor.pending.is_none()
+                    && editor.moving.is_none()
+                    && !editor.auto_position_focus;
                 if name == "component 3d preview" {
-                    if button == MouseButton::Right {
+                    if button == MouseButton::Right || touch_orbit {
                         view.preview_yaw -= delta.x * 0.015;
                         view.preview_pitch =
                             (view.preview_pitch + delta.y * 0.015).clamp(-1.3, 1.3);
@@ -1712,7 +1784,7 @@ pub(super) fn input(
                     Ok(())
                 } else if name.contains("3d") {
                     match button {
-                        MouseButton::Right => {
+                        MouseButton::Right | MouseButton::Left if touch_orbit || button == MouseButton::Right => {
                             view.yaw -= delta.x * 0.015;
                             view.pitch = (view.pitch + delta.y * 0.015).clamp(-1.3, 1.3);
                         }
@@ -1871,11 +1943,12 @@ pub fn samples(
                         .get(native.len().saturating_sub(2))
                         .copied()
                         .unwrap_or(-1);
-                    f32::from(
-                        enabled
-                            && native.first() == Some(&0)
-                            && keys.get_pressed().any(|k| dik(*k) == Some(code)),
-                    )
+                    if !(enabled && native.first() == Some(&0)) {
+                        return 0.0;
+                    }
+                    // A key is the discrete case of an analog input; both feed the same slot.
+                    f32::from(keys.get_pressed().any(|k| dik(*k) == Some(code)))
+                        .max(crate::touch::analog(code))
                 })
                 .collect()
         })

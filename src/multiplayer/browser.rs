@@ -7,7 +7,7 @@ use crate::legacy_ui::{
     controls::{Controls, set},
     widgets::visible,
 };
-const WIDTHS: [f32; 4] = [157., 114., 61., 76.];
+const WIDTHS: [f32; 5] = [136., 98., 56., 70., 48.];
 pub(super) fn build(
     net: &Multiplayer,
     assets: &LegacyAssets,
@@ -69,7 +69,7 @@ pub(super) fn build(
     state.values.insert("screen name".into(), net.name.clone());
     state.cells.insert(
         "heading grid".into(),
-        ["Lobby", "Host", "Players", "Link"]
+        ["Lobby", "Host", "Players", "Link", "Ping"]
             .into_iter()
             .map(|label| Cell {
                 label: label.into(),
@@ -98,6 +98,7 @@ pub(super) fn build(
                 ad.host.clone(),
                 format!("{}/{}", ad.occupied, ad.capacity),
                 link.into(),
+                lobby.ping_ms.map_or_else(|| "-".into(), |ms| format!("{ms} ms")),
             ];
             rows.extend(labels.into_iter().map(|label| Cell {
                 key: format!("server:{}", ad.lobby_id),

@@ -74,6 +74,7 @@ struct ListedLobby {
     ad: arena_net_io::udp::Advertisement,
     lan: Option<SocketAddr>,
     internet: Option<Contact>,
+    ping_ms: Option<u32>,
 }
 
 #[derive(Resource)]
@@ -199,6 +200,11 @@ impl Default for Multiplayer {
     }
 }
 impl Multiplayer {
+    /// Robot id (1-based) driven by this machine, and whether the match is paused for it.
+    pub(crate) fn local_robot(&self, session: &battle::Session) -> (usize, bool) {
+        let slot = if self.host { session.local_slot } else { self.local };
+        (slot + 1, self.paused || session.net_waiting || session.net_paused)
+    }
     pub(super) fn link_summary(&self) -> String {
         let peers: Vec<_> = self
             .peers
@@ -588,7 +594,8 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
     ] {
         physics.update(code.replace("\r\n", "\n").as_bytes());
     }
-    Ok(Manifest {
+    let hex = |d: [u8; 32]| d.iter().take(6).map(|b| format!("{b:02x}")).collect::<String>();
+    let m = Manifest {
         protocol: arena_net::PROTOCOL,
         build: {
             let mut h = blake3::Hasher::new();
@@ -604,7 +611,15 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
         },
         assets: assets.finalize().into(),
         physics: physics.finalize().into(),
-    })
+    };
+    info!(
+        "ra2 manifest: protocol {} build {} assets {} physics {}",
+        m.protocol,
+        hex(m.build),
+        hex(m.assets),
+        hex(m.physics)
+    );
+    Ok(m)
 }
 #[allow(clippy::too_many_arguments)]
 fn poll(
@@ -687,6 +702,7 @@ fn poll(
                         ad: ad.clone(),
                         lan: None,
                         internet: None,
+                        ping_ms: None,
                     });
                 let changed = match route {
                     service::Route::Lan(addr) => listing.lan.replace(addr) != Some(addr),
@@ -700,6 +716,14 @@ fn poll(
                 }
             }
             service::Event::Found(..) => {}
+            service::Event::Ping(id, ms) => {
+                if let Some(listing) = net.server_list.get_mut(&id)
+                    && listing.ping_ms != Some(ms)
+                {
+                    listing.ping_ms = Some(ms);
+                    net.revision += 1;
+                }
+            }
             service::Event::Remember(contact) => {
                 net.known.insert(contact.id.to_string(), contact);
                 if let Some(store) = &net.store

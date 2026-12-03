@@ -196,8 +196,30 @@ impl Discovery {
     pub fn address(&self) -> io::Result<SocketAddr> {
         self.socket.local_addr()
     }
+    /// Asks every reachable network. The limited broadcast only leaves through the primary
+    /// interface on macOS and Android, so each interface's directed broadcast is tried as well.
     pub fn search(&self, port: u16, nonce: u64) -> io::Result<usize> {
-        self.query(SocketAddrV4::new(Ipv4Addr::BROADCAST, port).into(), nonce)
+        let mut targets = vec![Ipv4Addr::BROADCAST];
+        for interface in netdev::get_interfaces() {
+            if !interface.is_up() || interface.is_loopback() {
+                continue;
+            }
+            for net in &interface.ipv4 {
+                let broadcast = net.broadcast();
+                if !net.addr().is_link_local() && !targets.contains(&broadcast) {
+                    targets.push(broadcast);
+                }
+            }
+        }
+        let mut result = Err(io::Error::other("no network"));
+        for ip in targets {
+            match self.query(SocketAddrV4::new(ip, port).into(), nonce) {
+                Ok(n) => result = Ok(n),
+                Err(e) if result.is_err() => result = Err(e),
+                Err(_) => {}
+            }
+        }
+        result
     }
     pub fn query(&self, address: SocketAddr, nonce: u64) -> io::Result<usize> {
         let mut b = b"OAQ1".to_vec();

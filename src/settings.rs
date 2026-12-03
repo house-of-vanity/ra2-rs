@@ -37,11 +37,12 @@ impl Default for EngineSettings {
     fn default() -> Self {
         Self {
             version: 1,
-            fullscreen: false,
+            fullscreen: cfg!(target_os = "android"),
             resolution: [1600, 900],
             vsync: false,
-            msaa: 4,
-            shadows: true,
+            // Mobile GPUs: cheaper and safer defaults.
+            msaa: if cfg!(target_os = "android") { 1 } else { 4 },
+            shadows: !cfg!(target_os = "android"),
             diagnostics: true,
             ui_appearance: "original".into(),
             multiplayer_name: "Player".into(),

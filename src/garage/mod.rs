@@ -303,9 +303,12 @@ fn update(
         document: Some(robot),
         controls,
         commands: previous,
+        rig,
+        bodies,
         ..
     } = &mut garage.instance
     {
+        crate::touch::demand(robot, rig.as_ref(), bodies.first().copied());
         let samples = crate::editor::controls::samples(robot, &keys, true);
         let mut next = controls.evaluate(robot, &samples);
         for (n, p) in next.iter_mut().zip(previous.iter()) {

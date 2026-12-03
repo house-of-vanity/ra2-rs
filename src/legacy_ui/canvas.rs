@@ -24,10 +24,15 @@ impl Pixels {
             return;
         }
         let at = (y as usize * self.width + x as usize) * 4;
-        let sa = color[3] as f32 / 255.0;
-        if sa == 0.0 {
+        if color[3] == 0 {
             return;
         }
+        // Opaque source, or nothing underneath yet: the blend reduces to a copy.
+        if color[3] == 255 || self.rgba[at + 3] == 0 {
+            self.rgba[at..at + 4].copy_from_slice(&color);
+            return;
+        }
+        let sa = color[3] as f32 / 255.0;
         let da = self.rgba[at + 3] as f32 / 255.0;
         let alpha = sa + da * (1.0 - sa);
         for (i, &source) in color.iter().enumerate().take(3) {
@@ -95,17 +100,30 @@ impl Pixels {
             return;
         }
         let r = rect.intersect(clip).intersect(self.bounds());
+        let (x0, x1) = (r.min.x.ceil() as i32, r.max.x as i32);
+        if x1 <= x0 {
+            return;
+        }
+        // The source column depends only on x: compute it once instead of per pixel.
+        let columns: Vec<usize> = (x0..x1)
+            .map(|x| {
+                (((x as f32 - rect.min.x) / rect.width() * source.width as f32) as usize)
+                    .min(source.width - 1)
+            })
+            .collect();
+        let neutral = tint.iter().all(|&t| t == 1.0);
         for y in r.min.y.ceil() as i32..r.max.y as i32 {
-            for x in r.min.x.ceil() as i32..r.max.x as i32 {
-                let sx = (((x as f32 - rect.min.x) / rect.width() * source.width as f32) as usize)
-                    .min(source.width - 1);
-                let sy = (((y as f32 - rect.min.y) / rect.height() * source.height as f32)
-                    as usize)
-                    .min(source.height - 1);
-                let at = (sy * source.width + sx) * 4;
+            let sy = (((y as f32 - rect.min.y) / rect.height() * source.height as f32) as usize)
+                .min(source.height - 1);
+            let row = sy * source.width;
+            for (x, &sx) in (x0..x1).zip(&columns) {
+                let at = (row + sx) * 4;
                 let mut color = [0; 4];
-                for i in 0..4 {
-                    color[i] = (source.rgba[at + i] as f32 * tint[i]).clamp(0.0, 255.0) as u8;
+                color.copy_from_slice(&source.rgba[at..at + 4]);
+                if !neutral {
+                    for i in 0..4 {
+                        color[i] = (color[i] as f32 * tint[i]).clamp(0.0, 255.0) as u8;
+                    }
                 }
                 if !alpha {
                     color[3] = (255.0 * tint[3]) as u8;

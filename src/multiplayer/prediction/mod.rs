@@ -224,6 +224,13 @@ impl Prediction {
                 redundant.push(c.clone());
             }
         }
+        // A stick changes the levels on almost every step, so the keyframes must be bounded by
+        // size: a packet over the MTU is never sent and the host would not see any input.
+        let per_frame = 2 * latest.levels.len() + 10;
+        let room = (900 / per_frame.max(1)).clamp(1, 32);
+        if redundant.len() > room {
+            redundant.drain(..redundant.len() - room);
+        }
         Some(Wiring {
             epoch,
             generation,
@@ -252,7 +259,8 @@ fn levels(w: &World) -> Vec<u8> {
         .unwrap_or_default()
         .into_iter()
         .flatten()
-        .map(|v| (v * 255.) as u8)
+        // Sixteen steps are plenty for a stick and keep runs of equal levels long.
+        .map(|v| ((v.clamp(0., 1.) * 16.).round() * 16.).min(255.) as u8)
         .collect()
 }
 pub(super) fn tick(w: &mut World) {
