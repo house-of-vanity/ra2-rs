@@ -3,6 +3,9 @@
 #   tools/android/build-apk.sh [--install]
 # Env: ANDROID_HOME, ANDROID_NDK_HOME, PROFILE (release|dev, default release),
 #      CONTENT_ZIP (default build/ra2-playtest-content.zip)
+# Release builds (CI): PACKAGE (application id), VERSION_NAME, VERSION_CODE, and a signing key
+#      ANDROID_KEYSTORE / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS. Without a keystore the
+#      APK is signed with the local debug key.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -39,7 +42,7 @@ SO=target/aarch64-linux-android/$PDIR/libra2_rs.so
 
 rm -rf "$OUT"; mkdir -p "$OUT"
 "$BT/aapt2$EXT" link -o "$OUT/base.apk" -I "$JAR" --manifest tools/android/AndroidManifest.xml \
-  --min-sdk-version 29 --target-sdk-version 34 --version-code 1 --version-name 0.1.0-poc
+  --min-sdk-version 29 --target-sdk-version 34   --version-code "${VERSION_CODE:-1}" --version-name "${VERSION_NAME:-0.1.0-poc}"   ${PACKAGE:+--rename-manifest-package "$PACKAGE"}
 echo "$ACTUAL" > "$OUT/content.id"
 "$PY" - "$OUT" "$SO" "$CONTENT" <<'PYEOF'
 import sys, zipfile
@@ -53,18 +56,21 @@ with zipfile.ZipFile(out + "/base.apk") as src, zipfile.ZipFile(out + "/unaligne
     dst.write(out + "/content.id", "assets/content.id", compress_type=zipfile.ZIP_STORED)
 PYEOF
 "$BT/zipalign$EXT" -f -P 16 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
-KS=$HOME/.android/debug.keystore
-if [ ! -f "$KS" ]; then
-  mkdir -p "$(dirname "$KS")"
-  keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
-    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+if [ -n "${ANDROID_KEYSTORE:-}" ]; then
+  : "${ANDROID_KEYSTORE_PASSWORD:?set ANDROID_KEYSTORE_PASSWORD}"
+  "$BT/apksigner$BATX" sign --ks "$ANDROID_KEYSTORE" --ks-pass env:ANDROID_KEYSTORE_PASSWORD     --key-pass env:ANDROID_KEYSTORE_PASSWORD --ks-key-alias "${ANDROID_KEY_ALIAS:-ra2-release}"     --out "$OUT/ra2-rs.apk" "$OUT/aligned.apk"
+else
+  KS=$HOME/.android/debug.keystore
+  if [ ! -f "$KS" ]; then
+    mkdir -p "$(dirname "$KS")"
+    keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey       -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+  fi
+  "$BT/apksigner$BATX" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android     --ks-key-alias androiddebugkey --out "$OUT/ra2-rs.apk" "$OUT/aligned.apk"
 fi
-"$BT/apksigner$BATX" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
-  --ks-key-alias androiddebugkey --out "$OUT/ra2-rs.apk" "$OUT/aligned.apk"
 ls -l "$OUT/ra2-rs.apk"
 if [ "${1:-}" = "--install" ]; then
   ADB="$SDK/platform-tools/adb$EXT"
   "$ADB" install -r "$OUT/ra2-rs.apk"
-  "$ADB" shell am start -n dev.ra2rs.poc/android.app.NativeActivity
+  "$ADB" shell am start -n "${PACKAGE:-dev.ra2rs.poc}/android.app.NativeActivity"
   echo "logs: $ADB logcat | grep -iE 'ra2|rust|bevy|wgpu|panic'"
 fi

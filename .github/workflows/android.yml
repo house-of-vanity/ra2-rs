@@ -1,0 +1,102 @@
+name: Android APK (OpenArtifact + F-Droid)
+
+# Builds the signed arm64 APK and publishes it only to the private OpenArtifact
+# registry. The F-Droid server (droid.hexor.cy) imports it from there; nothing
+# is published to GitHub Releases.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    name: Build, check and publish the Android APK
+    runs-on: ubuntu-24.04
+    # The OpenArtifact OIDC trust policy checks this environment. The signing key lives here too.
+    environment: android
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 90
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      CARGO_NET_RETRY: '5'
+      PLAYTEST_OIDC_POLICY: github-ra2-android-publish
+      ANDROID_REPOSITORY_URL: ${{ vars.ANDROID_REPOSITORY_URL || 'https://repo.hexor.cy/repos/raw/binaries' }}
+      PLAYTEST_CONTENT_URL: ${{ secrets.PLAYTEST_CONTENT_URL || 'https://repo.hexor.cy/repos/raw/binaries/ra2-rs-assets.zip/ra2-playtest-content.zip' }}
+      PLAYTEST_CONTENT_SHA256: ${{ vars.PLAYTEST_CONTENT_SHA256 || '09548f304935172a7459165856511a500278da65c302ba7ada7d983be1f50ce7' }}
+      ANDROID_SIGNER_SHA256: ${{ vars.ANDROID_SIGNER_SHA256 }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Validate the release configuration
+        shell: python
+        run: |
+          import os
+          import sys
+          sys.path.insert(0, "tools/ci")
+          import android
+          android.version_name(os.environ["RELEASE_TAG"])
+          required = (
+              'ANDROID_REPOSITORY_URL', 'PLAYTEST_CONTENT_URL', 'PLAYTEST_CONTENT_SHA256',
+              'ANDROID_SIGNER_SHA256', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+          )
+          missing = [key for key in required if not os.environ.get(key)]
+          if missing:
+              raise SystemExit('Configure the android environment: ' + ', '.join(missing))
+      - name: Test packaging helpers
+        run: python tools/ci/test_android.py
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Rust and cargo-ndk
+        run: |
+          toolchain=$(sed -n 's/^rust-version = "\([^"]*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$toolchain" --profile minimal --target aarch64-linux-android
+          rustup default "$toolchain"
+          cargo install cargo-ndk --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - name: Select the NDK
+        run: |
+          ndk=$(ls -d "$ANDROID_HOME"/ndk/27.* | sort -V | tail -1)
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - name: Fetch verified game content
+        run: python tools/ci/android.py content build/ra2-playtest-content.zip
+      - name: Restore the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "::error::Missing ANDROID_KEYSTORE_BASE64"; exit 1; }
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/ra2-release.p12"
+          echo "ANDROID_KEYSTORE=$RUNNER_TEMP/ra2-release.p12" >> "$GITHUB_ENV"
+      - name: Build and sign the APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ra2-release
+        run: |
+          version=${RELEASE_TAG#v}
+          export PACKAGE=cy.hexor.ra2rs
+          export VERSION_NAME="$version"
+          export VERSION_CODE=$(python -c "import sys; sys.path.insert(0, 'tools/ci'); import android; print(android.version_code('$version'))")
+          bash tools/android/build-apk.sh
+      - name: Verify the APK identity and signature
+        run: python tools/ci/android.py verify build/android/ra2-rs.apk "$RELEASE_TAG"
+      - name: Publish to OpenArtifact
+        run: python tools/ci/android.py publish build/android/ra2-rs.apk "$RELEASE_TAG"
+      - name: Remove the key, content and packages from the runner
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/ra2-release.p12" build/ra2-playtest-content.zip build/android dist/android
