@@ -44,11 +44,45 @@ class ContentTests(unittest.TestCase):
             dist.mkdir(parents=True)
             for name in ("SHA256SUMS", "release.json", "ra2-rs-0.1.0-rc3-windows-x86_64-setup.exe"):
                 (dist / name).write_bytes(b"fixture")
-            with patch.object(playtest, "ROOT", root), patch.dict(os.environ, PLAYTEST_REPOSITORY_URL="https://example.test/repos/raw/binaries"), patch.object(playtest, "oidc_token", return_value="token"), patch.object(playtest, "upload") as upload:
+            with patch.object(playtest, "ROOT", root), patch.dict(os.environ, PLAYTEST_REPOSITORY_URL="https://example.test/repos/raw/binaries"), patch.object(playtest, "oidc_token", return_value="token"), patch.object(playtest, "upload") as upload, patch.object(playtest, "add_to_bundle") as bundle:
                 playtest.publish("v0.1.0-rc3", "windows-x86_64")
+            self.assertEqual(bundle.call_args.args[2], "0.1.0-rc3")
+            self.assertEqual(len(bundle.call_args.args[3]), 3)
             urls = [call.args[1] for call in upload.call_args_list]
             self.assertTrue(all("/ra2-rs/playtest/v0.1.0-rc3/windows-x86_64/" in url for url in urls))
             self.assertTrue(urls[-1].endswith("/SHA256SUMS"))
+
+    def test_files_are_grouped_into_one_draft_bundle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "setup.exe"
+            path.write_bytes(b"fixture")
+            replies = [(200, {"repositories": [{"name": "binaries", "id": "repo-id"}]}),
+                       (201, {}), (201, {"items": []})]
+            with patch.object(playtest, "api_json", side_effect=replies) as api:
+                playtest.add_to_bundle("https://example.test/repos/raw/binaries", "token", "0.1.0-rc3",
+                                       {"ra2-rs/playtest/v0.1.0-rc3/windows-x86_64/setup.exe": path})
+            calls = [(c.args[0], c.args[1]) for c in api.call_args_list]
+            self.assertEqual(calls, [
+                ("GET", "https://example.test/api/v1/repositories"),
+                ("POST", "https://example.test/api/v1/bundles"),
+                ("POST", "https://example.test/api/v1/bundles/BobotArena2/0.1.0-rc3/items")])
+            item = api.call_args_list[2].args[3]["items"][0]
+            self.assertEqual(item["source_repo_id"], "repo-id")
+            self.assertEqual(item["sha256"], playtest.digest(path))
+            self.assertEqual(item["size_bytes"], 7)
+            self.assertFalse(any("seal" in c[1] for c in calls))
+
+    def test_existing_bundle_is_reused_and_failures_only_warn(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "a"
+            path.write_bytes(b"x")
+            replies = [(200, {"repositories": [{"name": "binaries", "id": "r"}]}),
+                       (409, {"code": "conflict"}), (201, {"items": []})]
+            with patch.object(playtest, "api_json", side_effect=replies) as api:
+                playtest.add_to_bundle("https://example.test/repos/raw/binaries", "t", "1.0.0", {"p": path})
+            self.assertEqual(api.call_count, 3)
+            with patch.object(playtest, "api_json", side_effect=OSError("down")):
+                playtest.add_to_bundle("https://example.test/repos/raw/binaries", "t", "1.0.0", {"p": path})
 
     def test_existing_release_is_immutable(self):
         with tempfile.TemporaryDirectory() as temp:

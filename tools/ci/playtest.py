@@ -218,6 +218,50 @@ def upload(path, url, token):
         raise ValueError("OpenArtifact upload checksum mismatch")
 
 
+def api_json(method, url, token, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    request = Request(url, data=data, method=method, headers={
+        "Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    try:
+        with urlopen(request, timeout=60) as response:
+            return response.status, json.load(response)
+    except HTTPError as error:
+        try:
+            return error.code, json.load(error)
+        finally:
+            error.close()
+
+
+def add_to_bundle(base, token, version, files):
+    """Group published files into one OpenArtifact release bundle named after the product.
+
+    `files` maps repository paths (as served below `base`) to local files. Adding is idempotent,
+    so every platform job can contribute to the same draft bundle. The bundle stays a draft:
+    sealing it (optionally with a GPG signature) is a deliberate maintainer step. A grouping
+    problem never fails a release whose files are already published, so it only warns.
+    """
+    try:
+        parts = urlsplit(base)
+        api = f"{parts.scheme}://{parts.netloc}/api/v1"
+        repository = PurePosixPath(parts.path).name
+        name = os.environ.get("BUNDLE_NAME", "BobotArena2")
+        status, listing = api_json("GET", f"{api}/repositories", token)
+        found = [r["id"] for r in listing.get("repositories", listing) if r.get("name") == repository]
+        if status != 200 or len(found) != 1:
+            raise RuntimeError(f"cannot resolve repository {repository}: HTTP {status}")
+        status, created = api_json("POST", f"{api}/bundles", token, {"name": name, "version": version})
+        if status not in (200, 201, 409):
+            raise RuntimeError(f"cannot create bundle: HTTP {status} {created}")
+        items = [{"source_repo_id": found[0], "artifact_path": path, "sha256": digest(local),
+                  "size_bytes": local.stat().st_size} for path, local in sorted(files.items())]
+        status, answer = api_json("POST", f"{api}/bundles/{quote(name)}/{quote(version)}/items", token, {"items": items})
+        if status != 201:
+            raise RuntimeError(f"cannot add files to bundle {name} {version}: HTTP {status} {answer}")
+        print(f"Added {len(items)} files to bundle {name} {version}")
+    except Exception as error:
+        print(f"::warning::Release bundle was not updated: {error}", flush=True)
+
+
 def publish(build, platform):
     base = os.environ["PLAYTEST_REPOSITORY_URL"].rstrip("/")
     parts = urlsplit(base)
@@ -228,10 +272,13 @@ def publish(build, platform):
         raise ValueError("Invalid publication path")
     token = oidc_token(f"{parts.scheme}://{parts.netloc}")
     # Publish checksums last, after all files they describe.
+    published = {}
     for path in sorted((ROOT / "dist/playtest").iterdir(), key=lambda p: (p.name == "SHA256SUMS", p.name)):
         url = f"{base}/ra2-rs/playtest/{quote(build)}/{platform}/{quote(path.name)}"
         upload(path, url, token)
+        published[f"ra2-rs/playtest/{build}/{platform}/{path.name}"] = path
         print(f"Published {path.name}")
+    add_to_bundle(base, token, release_version(build), published)
 
 
 if __name__ == "__main__":
