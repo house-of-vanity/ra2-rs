@@ -245,14 +245,22 @@ def add_to_bundle(base, token, version, files):
         api = f"{parts.scheme}://{parts.netloc}/api/v1"
         repository = PurePosixPath(parts.path).name
         name = os.environ.get("BUNDLE_NAME", "BobotArena2")
-        status, listing = api_json("GET", f"{api}/repositories", token)
-        found = [r["id"] for r in listing.get("repositories", listing) if r.get("name") == repository]
-        if status != 200 or len(found) != 1:
-            raise RuntimeError(f"cannot resolve repository {repository}: HTTP {status}")
+        # The API addresses bundle sources by UUID. A CI token sees only the repositories it has
+        # been granted, so the id may have to come from the environment instead of the listing.
+        repository_id = os.environ.get("BUNDLE_REPOSITORY_ID", "").strip()
+        if not repository_id:
+            status, listing = api_json("GET", f"{api}/repositories", token)
+            visible = listing.get("repositories", []) if isinstance(listing, dict) else []
+            found = [r["id"] for r in visible if r.get("name") == repository]
+            if status != 200 or len(found) != 1:
+                names = ", ".join(r.get("name", "?") for r in visible) or "none"
+                raise RuntimeError(f"cannot resolve repository {repository} (HTTP {status}, visible: {names}); "
+                                   "set BUNDLE_REPOSITORY_ID")
+            repository_id = found[0]
         status, created = api_json("POST", f"{api}/bundles", token, {"name": name, "version": version})
         if status not in (200, 201, 409):
             raise RuntimeError(f"cannot create bundle: HTTP {status} {created}")
-        items = [{"source_repo_id": found[0], "artifact_path": path, "sha256": digest(local),
+        items = [{"source_repo_id": repository_id, "artifact_path": path, "sha256": digest(local),
                   "size_bytes": local.stat().st_size} for path, local in sorted(files.items())]
         status, answer = api_json("POST", f"{api}/bundles/{quote(name)}/{quote(version)}/items", token, {"items": items})
         if status != 201:

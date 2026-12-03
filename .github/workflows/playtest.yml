@@ -87,6 +87,7 @@ jobs:
       PLAYTEST_OIDC_POLICY: github-ra2-playtest-publish
       PLAYTEST_CONTENT_URL: ${{ secrets.PLAYTEST_CONTENT_URL || 'https://repo.hexor.cy/repos/raw/binaries/ra2-rs-assets.zip/ra2-playtest-content.zip' }}
       PLAYTEST_CONTENT_SHA256: ${{ vars.PLAYTEST_CONTENT_SHA256 || '09548f304935172a7459165856511a500278da65c302ba7ada7d983be1f50ce7' }}
+      BUNDLE_REPOSITORY_ID: ${{ vars.BUNDLE_REPOSITORY_ID || '956df765-8b80-4b56-b3e0-69d46e1168f5' }}
     steps:
       - uses: actions/checkout@v6
         with:

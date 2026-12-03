@@ -72,6 +72,16 @@ class ContentTests(unittest.TestCase):
             self.assertEqual(item["size_bytes"], 7)
             self.assertFalse(any("seal" in c[1] for c in calls))
 
+    def test_repository_id_can_come_from_the_environment(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "a"
+            path.write_bytes(b"x")
+            with patch.dict(os.environ, BUNDLE_REPOSITORY_ID="fixed-id"), patch.object(
+                    playtest, "api_json", side_effect=[(201, {}), (201, {"items": []})]) as api:
+                playtest.add_to_bundle("https://example.test/repos/raw/binaries", "t", "1.0.0", {"p": path})
+            self.assertEqual([c.args[0] for c in api.call_args_list], ["POST", "POST"])
+            self.assertEqual(api.call_args_list[1].args[3]["items"][0]["source_repo_id"], "fixed-id")
+
     def test_existing_bundle_is_reused_and_failures_only_warn(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "a"
