@@ -199,7 +199,10 @@ mod tests {
     fn pushing_toward_the_nose_drives_straight() {
         let mut st = Steer::default();
         let d = drive(NORTH, [0.0, -1.0], false, &mut st);
-        assert!((d.forward - 1.0).abs() < 1e-5 && d.turn.abs() < 1e-5, "{d:?}");
+        assert!(
+            (d.forward - 1.0).abs() < 1e-5 && d.turn.abs() < 1e-5,
+            "{d:?}"
+        );
     }
 
     #[test]

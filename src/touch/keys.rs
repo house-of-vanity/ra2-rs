@@ -85,7 +85,9 @@ const KEYS: &[KeyCode] = &[
 
 /// The key whose native (DirectInput) code is `code`.
 pub fn key_for(code: i32) -> Option<KeyCode> {
-    KEYS.iter().copied().find(|k| crate::editor::controls::dik(*k) == Some(code))
+    KEYS.iter()
+        .copied()
+        .find(|k| crate::editor::controls::dik(*k) == Some(code))
 }
 
 /// Short caption for a key, e.g. `W`, `Up`, `F5`.

@@ -202,8 +202,15 @@ impl Default for Multiplayer {
 impl Multiplayer {
     /// Robot id (1-based) driven by this machine, and whether the match is paused for it.
     pub(crate) fn local_robot(&self, session: &battle::Session) -> (usize, bool) {
-        let slot = if self.host { session.local_slot } else { self.local };
-        (slot + 1, self.paused || session.net_waiting || session.net_paused)
+        let slot = if self.host {
+            session.local_slot
+        } else {
+            self.local
+        };
+        (
+            slot + 1,
+            self.paused || session.net_waiting || session.net_paused,
+        )
     }
     pub(super) fn link_summary(&self) -> String {
         let peers: Vec<_> = self
@@ -594,7 +601,12 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
     ] {
         physics.update(code.replace("\r\n", "\n").as_bytes());
     }
-    let hex = |d: [u8; 32]| d.iter().take(6).map(|b| format!("{b:02x}")).collect::<String>();
+    let hex = |d: [u8; 32]| {
+        d.iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
     let m = Manifest {
         protocol: arena_net::PROTOCOL,
         build: {

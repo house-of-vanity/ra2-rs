@@ -108,7 +108,10 @@ fn unpack(reader: impl Read + io::Seek, destination: &Path) -> Result<(), String
 /// Without a multicast lock the Wi-Fi chip drops incoming broadcasts while the screen is dim,
 /// which hides games hosted on this phone from LAN searches.
 fn multicast_lock(app: &AndroidApp) {
-    use jni::{JavaVM, objects::{JObject, JValue}};
+    use jni::{
+        JavaVM,
+        objects::{JObject, JValue},
+    };
     let result = (|| -> jni::errors::Result<()> {
         // SAFETY: the pointers come from the running NativeActivity and outlive this call.
         let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast())? };
@@ -116,11 +119,21 @@ fn multicast_lock(app: &AndroidApp) {
         let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
         let name = env.new_string("wifi")?;
         let wifi = env
-            .call_method(&activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)])?
+            .call_method(
+                &activity,
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[JValue::Object(&name)],
+            )?
             .l()?;
         let tag = env.new_string("ra2-lan")?;
         let lock = env
-            .call_method(&wifi, "createMulticastLock", "(Ljava/lang/String;)Landroid/net/wifi/WifiManager$MulticastLock;", &[JValue::Object(&tag)])?
+            .call_method(
+                &wifi,
+                "createMulticastLock",
+                "(Ljava/lang/String;)Landroid/net/wifi/WifiManager$MulticastLock;",
+                &[JValue::Object(&tag)],
+            )?
             .l()?;
         env.call_method(&lock, "setReferenceCounted", "(Z)V", &[JValue::Bool(0)])?;
         env.call_method(&lock, "acquire", "()V", &[])?;

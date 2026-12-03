@@ -64,9 +64,12 @@ pub fn desktop_main() {
         return;
     }
     let options = Options::parse().unwrap_or_else(|error| {
-        eprintln!("{error}
+        eprintln!(
+            "{error}
 
-{}", launch::USAGE);
+{}",
+            launch::USAGE
+        );
         std::process::exit(2);
     });
     run(options);

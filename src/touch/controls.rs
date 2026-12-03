@@ -7,11 +7,7 @@
 use arena_core::robot::RobotDefinition;
 use arena_input::{Editor, HoldZone, Layout, Px, Role, Spec, Tracker, resolve, store};
 use bevy::prelude::*;
-use std::{
-    collections::BTreeSet,
-    path::PathBuf,
-    sync::Mutex,
-};
+use std::{collections::BTreeSet, path::PathBuf, sync::Mutex};
 
 /// Who owns a finger that went down.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +43,11 @@ static DEMAND: Mutex<Demand> = Mutex::new(Demand {
 
 /// Called every frame by code that feeds the robot's controls from keys. No-op off Android.
 #[cfg(target_os = "android")]
-pub fn demand(robot: &RobotDefinition, rig: Option<&arena_core::mechanism::Rig>, body: Option<Entity>) {
+pub fn demand(
+    robot: &RobotDefinition,
+    rig: Option<&arena_core::mechanism::Rig>,
+    body: Option<Entity>,
+) {
     let hash = signature(robot) ^ u64::from(rig.is_some());
     let Ok(mut d) = DEMAND.lock() else {
         return;
@@ -87,7 +87,12 @@ pub fn set_analog(levels: &[(i32, f32)]) {
 pub fn analog(code: i32) -> f32 {
     ANALOG
         .lock()
-        .map(|a| a.iter().filter(|(c, _)| *c == code).map(|(_, l)| *l).fold(0.0, f32::max))
+        .map(|a| {
+            a.iter()
+                .filter(|(c, _)| *c == code)
+                .map(|(_, l)| *l)
+                .fold(0.0, f32::max)
+        })
         .unwrap_or(0.0)
 }
 
@@ -329,7 +334,12 @@ impl Surface {
                 }
             }
             Owner::Stick => {
-                if self.stick.active.as_ref().is_some_and(|(f, _)| *f == finger) {
+                if self
+                    .stick
+                    .active
+                    .as_ref()
+                    .is_some_and(|(f, _)| *f == finger)
+                {
                     self.stick.active = None;
                 }
             }
@@ -401,7 +411,13 @@ pub fn sync(mut surface: ResMut<Surface>, time: Res<Time<Real>>) {
         surface.unseen = 0.0;
         let (hash, name, specs, drive, body) = {
             let d = DEMAND.lock().unwrap();
-            (d.hash, d.name.clone(), d.specs.clone(), d.drive.clone(), d.body)
+            (
+                d.hash,
+                d.name.clone(),
+                d.specs.clone(),
+                d.drive.clone(),
+                d.body,
+            )
         };
         surface.stick.body = body;
         if !surface.visible || surface.hash != hash || surface.robot != name {
@@ -512,11 +528,7 @@ fn box_for(part: Part, min: f32) -> (f32, f32, f32) {
         Part::Button => (min * 0.22, min * 0.22, min * 0.11),
         Part::SwitchPill => (min * 0.36, min * 0.18, min * 0.09),
         Part::SwitchDot => (min * 0.11, min * 0.11, min * 0.055),
-        Part::Handle => (
-            arena_input::edit::HANDLE,
-            arena_input::edit::HANDLE,
-            6.0,
-        ),
+        Part::Handle => (arena_input::edit::HANDLE, arena_input::edit::HANDLE, 6.0),
         _ => (0.0, 0.0, 0.0),
     }
 }
@@ -562,7 +574,12 @@ pub fn draw(
     mut zone_text: Query<&mut Text, With<ZoneText>>,
     mut menu: Query<
         (&mut Node, &mut BackgroundColor, &mut BorderColor),
-        (With<MenuUi>, Without<ZoneUi>, Without<WidgetUi>, Without<PartOf>),
+        (
+            With<MenuUi>,
+            Without<ZoneUi>,
+            Without<WidgetUi>,
+            Without<PartOf>,
+        ),
     >,
     mut built: Local<u64>,
     mut applied: Local<u64>,
@@ -640,7 +657,12 @@ pub fn draw(
         for (mut node, mut bg, mut border) in &mut menu {
             set_node(&mut node, &m);
             bg.0 = Color::srgba(0.1, 0.11, 0.13, if held { 0.85 } else { 0.5 });
-            *border = BorderColor::all(Color::srgba(0.85, 0.88, 0.92, if held { 1.0 } else { 0.55 }));
+            *border = BorderColor::all(Color::srgba(
+                0.85,
+                0.88,
+                0.92,
+                if held { 1.0 } else { 0.55 },
+            ));
         }
         for mut text in &mut zone_text {
             let want = if surface.edit { "DONE" } else { "HOLD" };
@@ -704,7 +726,12 @@ fn spawn_overlay(commands: &mut Commands, surface: &Surface) {
                 ..default()
             },
             // Arranging dims the game so the blocks stand out.
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, if surface.edit { 0.5 } else { 0.0 })),
+            BackgroundColor(Color::srgba(
+                0.0,
+                0.0,
+                0.0,
+                if surface.edit { 0.5 } else { 0.0 },
+            )),
             GlobalZIndex(1000),
         ))
         .id();
