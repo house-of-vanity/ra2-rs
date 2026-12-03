@@ -1,11 +1,20 @@
 use super::{Events, Output, State, UiEvent};
 use crate::frontend::{Navigation, Page};
 use bevy::{
-    input::{ButtonState, keyboard::KeyboardInput, mouse::MouseWheel},
+    input::{
+        ButtonState,
+        gestures::{PinchGesture, RotationGesture},
+        keyboard::KeyboardInput,
+        mouse::{MouseScrollUnit, MouseWheel},
+    },
     prelude::*,
 };
 
 /// Input-device specific double-click tolerance. Absent (desktop) means the original values.
+/// Orbit per trackpad pixel (relative to a right-button drag) and zoom per unit of pinch.
+const TRACKPAD_ORBIT_GAIN: f32 = 0.6;
+const TRACKPAD_PINCH_GAIN: f32 = 20.0;
+
 #[derive(Resource, Clone, Copy)]
 pub(crate) struct DoubleClickTuning {
     pub interval_scale: f32,
@@ -16,6 +25,13 @@ pub(crate) struct DoubleClickTuning {
 pub(crate) struct Clock<'w> {
     time: Res<'w, Time<Real>>,
     tuning: Option<Res<'w, DoubleClickTuning>>,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Gestures<'w, 's> {
+    wheel: MessageReader<'w, 's, MouseWheel>,
+    pinch: MessageReader<'w, 's, PinchGesture>,
+    twist: MessageReader<'w, 's, RotationGesture>,
 }
 
 #[derive(Default)]
@@ -46,7 +62,7 @@ pub fn input(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut keyboard: MessageReader<KeyboardInput>,
-    mut wheel: MessageReader<MouseWheel>,
+    mut gestures: Gestures,
     output: Res<Output>,
     mut state: ResMut<State>,
     mut overlay: ResMut<crate::frontend::options::OptionsUi>,
@@ -79,7 +95,9 @@ pub fn input(
             state.revision += 1;
         }
         keyboard.clear();
-        wheel.clear();
+        gestures.wheel.clear();
+        gestures.pinch.clear();
+        gestures.twist.clear();
         return;
     }
     if std::mem::take(&mut state.touch_suppress_click) {
@@ -229,7 +247,8 @@ pub fn input(
                             previous == button
                                 && page == nav.page
                                 && name == drag.name
-                                && now.saturating_sub(at).as_millis() as f32 <= 500. * interval_scale
+                                && now.saturating_sub(at).as_millis() as f32
+                                    <= 500. * interval_scale
                                 && point.distance(p) <= 5. * slop_scale
                         },
                     );
@@ -327,12 +346,38 @@ pub fn input(
         });
         drag.last = p;
     }
-    for event in wheel.read() {
-        if let Some(hit) = &hit
-            && hit.name.contains("3d")
-        {
+    // Mac trackpad: two-finger swipe (pixel scroll) orbits like a right drag, pinch zooms and a
+    // twist rotates the part being placed. A mouse wheel (line units) still zooms.
+    let view = hit
+        .as_ref()
+        .filter(|h| h.name.contains("3d"))
+        .map(|h| h.name.clone());
+    for g in gestures.pinch.read() {
+        if let Some(name) = &view {
             events.0.push(UiEvent::Wheel {
-                name: hit.name.clone(),
+                name: name.clone(),
+                delta: g.0 * TRACKPAD_PINCH_GAIN,
+            });
+        }
+    }
+    for g in gestures.twist.read() {
+        if state.touch_placing && view.is_some() {
+            state.touch_twist += g.0.to_radians();
+        }
+    }
+    for event in gestures.wheel.read() {
+        if let Some(name) = &view {
+            if event.unit == MouseScrollUnit::Pixel {
+                events.0.push(UiEvent::Drag {
+                    name: name.clone(),
+                    point: cursor.unwrap_or_default(),
+                    delta: Vec2::new(event.x, event.y) * TRACKPAD_ORBIT_GAIN,
+                    button: MouseButton::Right,
+                });
+                continue;
+            }
+            events.0.push(UiEvent::Wheel {
+                name: name.clone(),
                 delta: event.y,
             });
         }
