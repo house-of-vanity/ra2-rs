@@ -1,6 +1,6 @@
 [package]
 name = "ra2-rs"
-version = "1.0.0-rc2"
+version = "1.0.0-rc3"
 edition = "2024"
 rust-version = "1.97.1"
 
