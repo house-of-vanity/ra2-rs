@@ -96,6 +96,7 @@ pub fn input(
         }
         keyboard.clear();
         gestures.wheel.clear();
+        crate::trackpad::take();
         gestures.pinch.clear();
         gestures.twist.clear();
         return;
@@ -346,34 +347,44 @@ pub fn input(
         });
         drag.last = p;
     }
-    // Mac trackpad: two-finger swipe (pixel scroll) orbits like a right drag, pinch zooms and a
-    // twist rotates the part being placed. A mouse wheel (line units) still zooms.
+    // Mac trackpad: raw touches (see `trackpad`) orbit, zoom and twist in one gesture. The OS
+    // scroll, pinch and rotate events cover the rest (momentum) and are ignored while fingers
+    // are down, since the touches already describe the same motion.
     let view = hit
         .as_ref()
         .filter(|h| h.name.contains("3d"))
         .map(|h| h.name.clone());
+    let pad = crate::trackpad::take();
+    let mut zoom = pad.zoom;
+    let mut twist = pad.twist;
+    let mut pan = Vec2::from(pad.pan);
     for g in gestures.pinch.read() {
-        if let Some(name) = &view {
-            events.0.push(UiEvent::Wheel {
-                name: name.clone(),
-                delta: g.0 * TRACKPAD_PINCH_GAIN,
-            });
+        if !pad.touching {
+            zoom += g.0 * TRACKPAD_PINCH_GAIN;
         }
     }
     for g in gestures.twist.read() {
-        if state.touch_placing && view.is_some() {
-            state.touch_twist += g.0.to_radians();
+        if !pad.touching {
+            twist += g.0.to_radians();
+        }
+    }
+    if let Some(name) = &view {
+        if zoom != 0.0 {
+            events.0.push(UiEvent::Wheel {
+                name: name.clone(),
+                delta: zoom,
+            });
+        }
+        if state.touch_placing && twist != 0.0 {
+            state.touch_twist += twist;
         }
     }
     for event in gestures.wheel.read() {
         if let Some(name) = &view {
             if event.unit == MouseScrollUnit::Pixel {
-                events.0.push(UiEvent::Drag {
-                    name: name.clone(),
-                    point: cursor.unwrap_or_default(),
-                    delta: Vec2::new(event.x, event.y) * TRACKPAD_ORBIT_GAIN,
-                    button: MouseButton::Right,
-                });
+                if !pad.touching {
+                    pan += Vec2::new(event.x, event.y) * TRACKPAD_ORBIT_GAIN;
+                }
                 continue;
             }
             events.0.push(UiEvent::Wheel {
@@ -399,6 +410,14 @@ pub fn input(
                 state.revision += 1;
             }
         }
+    }
+    if let Some(name) = view.filter(|_| pan != Vec2::ZERO) {
+        events.0.push(UiEvent::Drag {
+            name,
+            point: cursor.unwrap_or_default(),
+            delta: pan,
+            button: MouseButton::Right,
+        });
     }
     for (name, offset) in &mut state.scroll {
         if let Some(limit) = output.scroll_limits.get(name) {

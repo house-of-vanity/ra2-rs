@@ -17,6 +17,8 @@ mod shutdown;
 mod team_hq;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod touch;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod trackpad;
 mod ui_sound;
 mod workshop_check;
 
@@ -151,6 +153,8 @@ pub fn run(options: Options) {
     // Demo: touch is translated into the existing mouse commands (Android only for now).
     #[cfg(target_os = "android")]
     app.add_plugins(touch::TouchPlugin);
+    #[cfg(target_os = "macos")]
+    app.add_plugins(trackpad::TrackpadPlugin);
     if app.world().resource::<Options>().workshop_check {
         app.add_plugins(workshop_check::WorkshopCheckPlugin);
     }

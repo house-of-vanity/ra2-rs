@@ -65,8 +65,9 @@ winit = { version = "=0.30.13", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSData"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSImage", "NSResponder", "NSEvent", "NSTouch", "NSView", "NSWindow"] }
+block2 = "0.6"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSData", "NSSet"] }
 
 [build-dependencies]
 embed-resource = "=3.0.12"
