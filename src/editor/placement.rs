@@ -16,7 +16,7 @@ pub(super) const FIT_TOLERANCE: f32 = 0.008;
 pub(super) fn may_extend_outside(asset: &super::catalog::ComponentAsset, class: &str) -> bool {
     matches!(
         asset.definition.value("type").to_ascii_lowercase().as_str(),
-        "weapons" | "extras"
+        "weapons" | "extras" | "extenders"
     ) || class.eq_ignore_ascii_case("wheel")
         || class.to_ascii_lowercase().contains("caster")
         || asset.name().to_ascii_lowercase().contains("caster")
@@ -593,6 +593,7 @@ fn validate_using(
         .split(',')
         .map(|s| s.trim().to_ascii_lowercase())
         .collect::<Vec<_>>();
+    let through_hull = asset.passes_through_hull();
     let (_, rotation, translation) = pose.to_scale_rotation_translation();
     let position = Pose::from_parts(translation, rotation);
     let chassis = editor
@@ -706,7 +707,7 @@ fn validate_using(
         let mut deepest: Option<FitContact> = None;
         let mut surface = super::intersection::Intersection::default();
         for (name, shape) in shapes {
-            if part.component == 0 && passthru.contains(name) {
+            if part.component == 0 && (through_hull || passthru.contains(name)) {
                 continue;
             }
             for (face_index, (_, target)) in targets.iter().enumerate() {

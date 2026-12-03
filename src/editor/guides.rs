@@ -393,20 +393,20 @@ fn draw_mounts(d: &mut Drawing, editor: &Editor, view: &View) {
             p.component == mark.pick.component && p.attachment == mark.pick.attachment
         });
         let tint = if active {
-            [184, 255, 213, 255]
+            [214, 255, 230, 255]
         } else {
-            [117, 207, 159, 228]
+            [96, 238, 164, 255]
         };
         let axis = mark.tip - mark.base;
         if axis.length() > 3.2 {
             let dir = axis.normalize();
-            let flank = Vec2::new(-dir.y, dir.x) * 1.8;
+            let flank = Vec2::new(-dir.y, dir.x) * 2.6;
             let arrow = [
-                mark.tip - dir * 2.6 + flank,
+                mark.tip - dir * 3.6 + flank,
                 mark.tip,
-                mark.tip - dir * 2.6 - flank,
+                mark.tip - dir * 3.6 - flank,
             ];
-            for (w, c) in [(2.1, DARK), (0.95, tint)] {
+            for (w, c) in [(3.0, DARK), (1.5, tint)] {
                 d.stroke(mark.base, mark.tip, w, c);
                 for edge in arrow.windows(2) {
                     d.stroke(edge[0], edge[1], w, c);
@@ -414,12 +414,16 @@ fn draw_mounts(d: &mut Drawing, editor: &Editor, view: &View) {
             }
         }
         let ring: Vec<_> = (0..12)
-            .map(|i| mark.base + Vec2::from_angle(i as f32 * std::f32::consts::TAU / 12.) * 2.05)
+            .map(|i| mark.base + Vec2::from_angle(i as f32 * std::f32::consts::TAU / 12.) * 3.6)
             .collect();
         d.fill(&ring, DARK);
-        d.outline(&ring, 0.85, tint);
+        let ball: Vec<_> = (0..12)
+            .map(|i| mark.base + Vec2::from_angle(i as f32 * std::f32::consts::TAU / 12.) * 2.3)
+            .collect();
+        d.fill(&ball, tint);
+        d.outline(&ring, 1.4, tint);
         if active || axis.length() <= 3.2 {
-            d.stroke(mark.base, mark.base, 1.2, tint);
+            d.stroke(mark.base, mark.base, 3.0, tint);
         }
     }
 }

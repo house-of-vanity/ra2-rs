@@ -95,6 +95,7 @@ struct Moving {
     transform: Mat4,
     proxies: Option<Vec<(String, Collider)>>,
     passthru: Vec<String>,
+    through_hull: bool,
     internal: bool,
     enclosed: bool,
 }
@@ -116,6 +117,7 @@ impl Moving {
                 .split(',')
                 .map(|s| s.trim().to_ascii_lowercase())
                 .collect(),
+            through_hull: asset.passes_through_hull(),
             internal: !placement::may_extend_outside(asset, asset.definition.value("base")),
             enclosed: asset.requires_enclosure(),
         }
@@ -323,7 +325,7 @@ impl Scene {
                 .unwrap_or_else(|| arena_runtime::robot::collision_parts(&part.model));
             for (name, shape) in proxies {
                 let mover = proxy(&shape, part.transform)?;
-                if !part.passthru.contains(&name) {
+                if !part.through_hull && !part.passthru.contains(&name) {
                     volumes.extend(walls.iter().map(|w| Volume::between(w, &mover)));
                 }
                 volumes.extend(obstacles.iter().map(|o| Volume::between(o, &mover)));

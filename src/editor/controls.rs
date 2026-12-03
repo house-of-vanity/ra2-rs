@@ -402,6 +402,9 @@ pub(super) fn begin_move(editor: &mut Editor, catalog: &Catalog) -> Result<(), S
     editor.moving = Some(index);
     editor.floor_snap = false;
     editor.move_grab = None;
+    editor.pointer_hold = false;
+    editor.pointer_last = None;
+    editor.pointer_shift = Vec2::ZERO;
     editor.selected_socket = part.own_mount;
     editor.attach_angle = std::f32::consts::PI - part.mounting.twist;
     editor.attach_offset = part.mounting.offset;
@@ -428,6 +431,9 @@ pub(super) fn cancel_move(editor: &mut Editor) {
     editor.moving = None;
     editor.pending = None;
     editor.move_grab = None;
+    editor.pointer_hold = false;
+    editor.pointer_last = None;
+    editor.pointer_shift = Vec2::ZERO;
     editor.ghost_pick = None;
     editor.ghost_pose = None;
     editor.ghost_model = None;
@@ -1642,6 +1648,35 @@ pub(super) fn input(
                     && name != "component 3d preview"
                 {
                     let mut target = point;
+                    // Mouse only: while the right button turns the camera the part is detached
+                    // from the pointer and stays where it is (neither turning nor following).
+                    // After release it resumes from that spot, keeping the pointer offset while
+                    // the left button is held, instead of jumping under the cursor.
+                    // Turning the part in place with Shift detaches it from the pointer the same way.
+                    let shift =
+                        keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+                    let orbiting = !ui.touch_pointer && mouse.pressed(MouseButton::Right);
+                    let detached = orbiting || (!ui.touch_pointer && shift);
+                    if detached {
+                        editor.pointer_hold = true;
+                    }
+                    if orbiting {
+                        continue;
+                    }
+                    if !detached && std::mem::take(&mut editor.pointer_hold) {
+                        // Resume from where the part really is on screen now (the camera may
+                        // have turned), so it neither jumps nor drifts.
+                        let anchor = output.regions.get(&name).and_then(|rect| {
+                            let p = super::placement::horizontal_anchor(&editor)
+                                .and_then(|p| super::guides::project(&view, p))?;
+                            Some(rect.min + p * rect.size())
+                        });
+                        editor.pointer_shift = anchor.map_or(Vec2::ZERO, |a| a - point);
+                    }
+                    if !detached {
+                        editor.pointer_last = Some(point);
+                    }
+                    target += editor.pointer_shift;
                     if editor.moving.is_some() {
                         let Some((start, offset)) = editor.move_grab else {
                             continue;
@@ -1651,8 +1686,6 @@ pub(super) fn input(
                         }
                         target += offset;
                     }
-                    let shift =
-                        keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
                     let ctrl =
                         keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
                     if shift {

@@ -28,6 +28,15 @@ impl ComponentAsset {
             .any(|kind| class.eq_ignore_ascii_case(kind))
     }
 
+    /// Connectors (extenders, angle connectors, mounts, anchors...) and accessories are meant to
+    /// stick out of the hull or sit in its walls, so floor, roof and wall overlaps never block them.
+    pub fn passes_through_hull(&self) -> bool {
+        matches!(
+            self.definition.value("type").to_ascii_lowercase().as_str(),
+            "extenders" | "extras"
+        )
+    }
+
     pub fn mounts_under_floor(&self) -> bool {
         self.definition.value("dir").eq_ignore_ascii_case("caster")
     }

@@ -46,6 +46,7 @@ fn sloping_wall_must_enclose_the_whole_rotated_board() {
             enclosed: true,
             proxies: Some(vec![]),
             passthru: vec![],
+            through_hull: false,
         }],
     };
     let map = scene.build().unwrap();

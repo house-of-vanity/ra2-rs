@@ -9,6 +9,10 @@ pub(in crate::editor) struct MountGlyph {
     depth: f32,
 }
 
+fn witness_distance(pick: &Pick, origin: Vec3) -> f32 {
+    (pick.position + pick.normal * 0.024).distance(origin)
+}
+
 impl View {
     pub(super) fn update_mounts(&mut self, editor: &Editor, catalog: &Catalog) {
         let stamp = editor
@@ -92,29 +96,14 @@ impl View {
 
     fn mount_glyph(&self, pick: &Pick, editor: &Editor) -> Option<MountGlyph> {
         let origin = self.pose.translation;
-        let witness = pick.position + pick.normal * 0.024;
-        let distance = witness.distance(origin);
-        let hit = self.pick_scene(
-            (origin, (witness - origin).normalize_or_zero()),
-            false,
-            false,
-            Some(editor),
-        );
-        if hit.is_some_and(|h| {
-            h.position.distance(origin)
-                + if h.component == pick.component {
-                    0.015
-                } else {
-                    0.002
-                }
-                < distance
-        }) {
-            return None;
-        }
+        // Mounts stay visible even when the part hides them (e.g. facing away from the camera),
+        // so they can always be found and picked.
+        let _ = editor;
+        let distance = witness_distance(pick, origin);
         let base = project(self, pick.position)? * 360.;
         let end = project(self, pick.position + pick.normal * 0.08)? * 360.;
         let axis = end - base;
-        let tip = base + axis.normalize_or_zero() * axis.length().clamp(0., 8.);
+        let tip = base + axis.normalize_or_zero() * axis.length().clamp(0., 11.);
         let inside = Rect::new(4., 4., 356., 356.);
         (inside.contains(base) && inside.contains(tip)).then(|| MountGlyph {
             pick: pick.clone(),
@@ -133,7 +122,7 @@ impl View {
                 let t = ((cursor - mark.base).dot(span) / span.length_squared().max(0.001))
                     .clamp(0., 1.);
                 let d = cursor.distance(mark.base + span * t);
-                (d <= 3.8).then_some((d, mark.depth, &mark.pick))
+                (d <= 9.).then_some((d, mark.depth, &mark.pick))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
             .map(|(_, _, p)| p.clone())

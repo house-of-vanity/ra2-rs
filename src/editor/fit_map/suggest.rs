@@ -354,6 +354,7 @@ mod tests {
                 transform: Mat4::IDENTITY,
                 proxies: Some(vec![("body".into(), proxy)]),
                 passthru: vec![],
+                through_hull: false,
                 internal: true,
                 enclosed: false,
             }],

@@ -66,6 +66,12 @@ pub struct Editor {
     pub pending: Option<String>,
     pub moving: Option<usize>,
     pub(crate) move_grab: Option<(Vec2, Vec2)>,
+    /// Mouse pointer bookkeeping for turning the camera mid-placement: last pointer position
+    /// that moved the part, whether it is currently detached from the pointer (camera turning or
+    /// Shift rotation), and the constant screen offset between the pointer and the part.
+    pub(crate) pointer_last: Option<Vec2>,
+    pub(crate) pointer_hold: bool,
+    pub(crate) pointer_shift: Vec2,
     pub preferred_components: std::collections::BTreeMap<String, String>,
     pub selected_socket: u32,
     pub attach_angle: f32,
@@ -134,6 +140,9 @@ impl Default for Editor {
             pending: None,
             moving: None,
             move_grab: None,
+            pointer_last: None,
+            pointer_hold: false,
+            pointer_shift: Vec2::ZERO,
             preferred_components: default(),
             selected_socket: 1,
             attach_angle: 0.0,
