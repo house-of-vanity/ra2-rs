@@ -1,5 +1,6 @@
 """Content packaging invariants; no game installation or network required."""
 import os
+import contextlib
 import io
 import json
 import importlib.util
@@ -91,8 +92,11 @@ class ContentTests(unittest.TestCase):
             with patch.object(playtest, "api_json", side_effect=replies) as api:
                 playtest.add_to_bundle("https://example.test/repos/raw/binaries", "t", "1.0.0", {"p": path})
             self.assertEqual(api.call_count, 3)
-            with patch.object(playtest, "api_json", side_effect=OSError("down")):
+            output = io.StringIO()
+            with patch.object(playtest, "api_json", side_effect=OSError("down")), contextlib.redirect_stdout(output):
                 playtest.add_to_bundle("https://example.test/repos/raw/binaries", "t", "1.0.0", {"p": path})
+            # The annotation is asserted here and kept out of the CI log of the test run itself.
+            self.assertIn("::warning::Release bundle was not updated: down", output.getvalue())
 
     def test_existing_release_is_immutable(self):
         with tempfile.TemporaryDirectory() as temp:
