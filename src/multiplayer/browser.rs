@@ -98,7 +98,9 @@ pub(super) fn build(
                 ad.host.clone(),
                 format!("{}/{}", ad.occupied, ad.capacity),
                 link.into(),
-                lobby.ping_ms.map_or_else(|| "-".into(), |ms| format!("{ms} ms")),
+                lobby
+                    .ping_ms
+                    .map_or_else(|| "-".into(), |ms| format!("{ms} ms")),
             ];
             rows.extend(labels.into_iter().map(|label| Cell {
                 key: format!("server:{}", ad.lobby_id),

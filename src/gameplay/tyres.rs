@@ -361,7 +361,13 @@ pub(crate) fn contacts(
         // supported-wheel fraction. An implicit impulse cannot reverse the spin.
         if let Ok((_, Some(velocity), _)) = bodies.get(garage.bodies[0]) {
             let mass = 1. / connected.effective_inv_mass.x.max(0.00001);
-            let total = garage.bodies.iter().filter_map(|e|tyres.get(*e).ok()).map(|t|t.0.len()).sum::<usize>().max(1) as f32;
+            let total = garage
+                .bodies
+                .iter()
+                .filter_map(|e| tyres.get(*e).ok())
+                .map(|t| t.0.len())
+                .sum::<usize>()
+                .max(1) as f32;
             let damping = 0.05 * mass * crate::STEP as f32 * (count / total).min(1.);
             let inv = Vec3::Y.dot(connected.effective_world_inv_inertia * Vec3::Y);
             let torque = -velocity.angular.y * damping / (1. + damping * inv);

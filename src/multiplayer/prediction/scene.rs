@@ -228,14 +228,14 @@ impl Scene {
         // hand-offs of the multi-threaded executor cost far more than the systems themselves.
         #[cfg(target_os = "android")]
         {
-        macro_rules! single {
+            macro_rules! single {
             ($($label:expr),*) => {$(
                 app.edit_schedule($label, |s| {
                     s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
                 });
             )*};
         }
-        single!(First, PreUpdate, Update, PostUpdate, Last);
+            single!(First, PreUpdate, Update, PostUpdate, Last);
         }
         let mut sim = RapierContextSimulation::default();
         sim.integration_parameters = source.integration;

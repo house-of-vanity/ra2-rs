@@ -44,8 +44,16 @@ impl Plugin for TouchPlugin {
             )*};
         }
         single!(
-            First, PreUpdate, Update, PostUpdate, Last, FixedFirst, FixedPreUpdate,
-            FixedUpdate, FixedPostUpdate, FixedLast
+            First,
+            PreUpdate,
+            Update,
+            PostUpdate,
+            Last,
+            FixedFirst,
+            FixedPreUpdate,
+            FixedUpdate,
+            FixedPostUpdate,
+            FixedLast
         );
         // The render world has the same thread-wake cost: one thread there too (47 -> 72 fps).
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
@@ -67,14 +75,25 @@ impl Plugin for TouchPlugin {
         .add_systems(Startup, controls::configure)
         .add_systems(
             PreUpdate,
-            (network_demand, controls::sync, translate, drive::update, emit_keys, back_is_escape)
+            (
+                network_demand,
+                controls::sync,
+                translate,
+                drive::update,
+                emit_keys,
+                back_is_escape,
+            )
                 .chain()
                 .before(InputSystems),
         )
         .add_systems(PostUpdate, (controls::draw, drive::draw, badge))
-        .add_systems(First, |mut t: ResMut<FrameStart>| t.0 = Some(std::time::Instant::now()))
+        .add_systems(First, |mut t: ResMut<FrameStart>| {
+            t.0 = Some(std::time::Instant::now())
+        })
         .init_resource::<FrameStart>()
-        .add_systems(FixedFirst, || { STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); })
+        .add_systems(FixedFirst, || {
+            STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        })
         .add_systems(Last, perf_log)
         .add_systems(Update, (follow_settings, soft_keyboard))
         .add_systems(PostUpdate, text_strip);
@@ -124,9 +143,7 @@ fn finished_tap(pointer: Pointer, quiet: bool, now: f32) -> Option<Vec2> {
     match pointer {
         Pointer::Relative {
             last, start, at, ..
-        } if !quiet && start.distance(last) < TAP_SLOP_PX && now - at < TAP_SECONDS => {
-            Some(last)
-        }
+        } if !quiet && start.distance(last) < TAP_SLOP_PX && now - at < TAP_SECONDS => Some(last),
         _ => None,
     }
 }
@@ -170,7 +187,6 @@ fn follow_settings(
     }
 }
 
-
 /// Temporary diagnostics: frame statistics in the log and a runtime overlay variant switch.
 static STEPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -197,7 +213,8 @@ fn perf_log(
         *worst * 1000.0,
         *busy / *frames as f32 * 1000.0,
         STEPS.swap(0, std::sync::atomic::Ordering::Relaxed) as f32 / *frames as f32,
-        crate::legacy_ui::PAINTS.swap(0, std::sync::atomic::Ordering::Relaxed) as f32 / *frames as f32
+        crate::legacy_ui::PAINTS.swap(0, std::sync::atomic::Ordering::Relaxed) as f32
+            / *frames as f32
     );
     *busy = 0.0;
     *window = (0.0, 0, 0.0);
@@ -835,9 +852,18 @@ mod tests {
         };
         let tap = finished_tap(rel(Vec2::new(103., 102.), 1.0), false, 1.2);
         assert_eq!(tap, Some(Vec2::new(103., 102.)));
-        assert_eq!(finished_tap(rel(Vec2::new(180., 100.), 1.0), false, 1.2), None);
-        assert_eq!(finished_tap(rel(Vec2::new(100., 100.), 1.0), false, 2.0), None);
-        assert_eq!(finished_tap(rel(Vec2::new(100., 100.), 1.0), true, 1.1), None);
+        assert_eq!(
+            finished_tap(rel(Vec2::new(180., 100.), 1.0), false, 1.2),
+            None
+        );
+        assert_eq!(
+            finished_tap(rel(Vec2::new(100., 100.), 1.0), false, 2.0),
+            None
+        );
+        assert_eq!(
+            finished_tap(rel(Vec2::new(100., 100.), 1.0), true, 1.1),
+            None
+        );
         assert_eq!(finished_tap(Pointer::Idle, false, 0.0), None);
     }
 

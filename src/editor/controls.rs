@@ -83,14 +83,11 @@ fn raise_attach(editor: &mut Editor, delta_y: f32) {
             && let Some(pose) = editor.ghost_pose
             && let Some(model) = &editor.ghost_model
             && pick.component == 0
-            && let Some(socket) = super::placement::selected_socket(
-                &model.model,
-                editor.selected_socket,
-            )
+            && let Some(socket) =
+                super::placement::selected_socket(&model.model, editor.selected_socket)
         {
             let frame = pose * socket.transform;
-            editor.attach_offset =
-                frame.transform_point3(Vec3::ZERO).y * frame.z_axis.y.signum();
+            editor.attach_offset = frame.transform_point3(Vec3::ZERO).y * frame.z_axis.y.signum();
         }
         editor.floor_snap = false;
         editor.ui_revision += 1;
@@ -1401,7 +1398,9 @@ pub(super) fn input(
         if placing
             && let Some(&rect) = output.regions.get("3d component placeholder")
             && rect.contains(point)
-            && view.placement_pick(point, rect, &editor, &catalog).is_none()
+            && view
+                .placement_pick(point, rect, &editor, &catalog)
+                .is_none()
         {
             if editor.auto_position_focus {
                 finish_auto_placement(&mut editor);
@@ -1784,7 +1783,9 @@ pub(super) fn input(
                     Ok(())
                 } else if name.contains("3d") {
                     match button {
-                        MouseButton::Right | MouseButton::Left if touch_orbit || button == MouseButton::Right => {
+                        MouseButton::Right | MouseButton::Left
+                            if touch_orbit || button == MouseButton::Right =>
+                        {
                             view.yaw -= delta.x * 0.015;
                             view.pitch = (view.pitch + delta.y * 0.015).clamp(-1.3, 1.3);
                         }

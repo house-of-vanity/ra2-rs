@@ -133,8 +133,7 @@ pub fn update(
     let nose = unit(flat(pose.rotation() * Vec3::NEG_Z));
     // Screen right/up on the ground. Looking straight down, "up" is the camera's up vector.
     let right = unit(flat(camera.right().as_vec3()));
-    let up = unit(flat(camera.up().as_vec3()))
-        .or_else(|| unit(flat(camera.forward().as_vec3())));
+    let up = unit(flat(camera.up().as_vec3())).or_else(|| unit(flat(camera.forward().as_vec3())));
     let (Some(nose), Some(right), Some(up)) = (nose, right, up) else {
         return;
     };
@@ -315,7 +314,11 @@ pub fn draw(
                 origin[0] + heading[0] * r * 0.9,
                 origin[1] + heading[1] * r * 0.9,
                 (r * 0.07).max(4.0),
-                if active { NOSE.with_alpha(0.95) } else { Color::NONE },
+                if active {
+                    NOSE.with_alpha(0.95)
+                } else {
+                    Color::NONE
+                },
                 Color::NONE,
             ),
         };
@@ -377,7 +380,12 @@ fn spawn(commands: &mut Commands) {
             ] {
                 let mut e = p.spawn((
                     part,
-                    part_node(0.0, 0.0, 10.0, if part == StickPart::Heading { 0.0 } else { 2.0 }),
+                    part_node(
+                        0.0,
+                        0.0,
+                        10.0,
+                        if part == StickPart::Heading { 0.0 } else { 2.0 },
+                    ),
                     BackgroundColor(Color::NONE),
                     BorderColor::all(Color::NONE),
                     bevy::picking::Pickable::IGNORE,

@@ -43,7 +43,22 @@ pub(crate) struct Garage {
 }
 impl Garage {
     /// Render-free owner of an actual robot assembly, used by prediction and headless tests.
-    pub(crate) fn simulation(instance:RobotInstance)->Self {Self{instance,camera:Entity::PLACEHOLDER,target:default(),obstacles:vec![],environment:vec![],reset:false,obstacle:0,loaded_obstacle:0,yaw:0.,pitch:0.,distance:4.,hud_time:0.}}
+    pub(crate) fn simulation(instance: RobotInstance) -> Self {
+        Self {
+            instance,
+            camera: Entity::PLACEHOLDER,
+            target: default(),
+            obstacles: vec![],
+            environment: vec![],
+            reset: false,
+            obstacle: 0,
+            loaded_obstacle: 0,
+            yaw: 0.,
+            pitch: 0.,
+            distance: 4.,
+            hud_time: 0.,
+        }
+    }
 }
 impl std::ops::Deref for Garage {
     type Target = RobotInstance;

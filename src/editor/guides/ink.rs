@@ -268,7 +268,7 @@ impl Drawing {
                         );
                     }
                 }
-                let alpha = fill * mask[y * w + x] + if fill==0. {220.} else {160.} * edge;
+                let alpha = fill * mask[y * w + x] + if fill == 0. { 220. } else { 160. } * edge;
                 if alpha >= 1. {
                     self.pixels.pixel(
                         min.x as i32 + x as i32,
