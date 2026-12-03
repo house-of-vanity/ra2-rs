@@ -14,6 +14,17 @@ from urllib.error import HTTPError
 import playtest
 
 
+def add_to_bundle(*args, repository_id=None):
+    """Run add_to_bundle with a fixed token and an environment independent of the CI runner's."""
+    with patch.dict(os.environ), patch.object(playtest, "oidc_token", return_value="token") as token,             contextlib.redirect_stdout(io.StringIO()):
+        for name in ("BUNDLE_REPOSITORY_ID", "BUNDLE_NAME", "BUNDLE_OIDC_POLICY"):
+            os.environ.pop(name, None)
+        if repository_id:
+            os.environ["BUNDLE_REPOSITORY_ID"] = repository_id
+        playtest.add_to_bundle(*args)
+    return token
+
+
 class ContentTests(unittest.TestCase):
     def test_release_tags_are_portable_versions(self):
         for tag in ("v0.1.0", "v1.2.3-rc2", "v1.2.3-beta1", "v1.2.3-alpha4"):
@@ -47,8 +58,8 @@ class ContentTests(unittest.TestCase):
                 (dist / name).write_bytes(b"fixture")
             with patch.object(playtest, "ROOT", root), patch.dict(os.environ, PLAYTEST_REPOSITORY_URL="https://example.test/repos/raw/binaries"), patch.object(playtest, "oidc_token", return_value="token"), patch.object(playtest, "upload") as upload, patch.object(playtest, "add_to_bundle") as bundle:
                 playtest.publish("v0.1.0-rc3", "windows-x86_64")
-            self.assertEqual(bundle.call_args.args[2], "0.1.0-rc3")
-            self.assertEqual(len(bundle.call_args.args[3]), 3)
+            self.assertEqual(bundle.call_args.args[1], "0.1.0-rc3")
+            self.assertEqual(len(bundle.call_args.args[2]), 3)
             urls = [call.args[1] for call in upload.call_args_list]
             self.assertTrue(all("/ra2-rs/playtest/v0.1.0-rc3/windows-x86_64/" in url for url in urls))
             self.assertTrue(urls[-1].endswith("/SHA256SUMS"))
@@ -60,7 +71,7 @@ class ContentTests(unittest.TestCase):
             replies = [(200, {"repositories": [{"name": "binaries", "id": "repo-id"}]}),
                        (201, {}), (201, {"items": []})]
             with patch.object(playtest, "api_json", side_effect=replies) as api:
-                playtest.add_to_bundle("https://example.test/repos/raw/binaries", "token", "0.1.0-rc3",
+                token = add_to_bundle("https://example.test/repos/raw/binaries", "0.1.0-rc3",
                                        {"ra2-rs/playtest/v0.1.0-rc3/windows-x86_64/setup.exe": path})
             calls = [(c.args[0], c.args[1]) for c in api.call_args_list]
             self.assertEqual(calls, [
@@ -72,14 +83,15 @@ class ContentTests(unittest.TestCase):
             self.assertEqual(item["sha256"], playtest.digest(path))
             self.assertEqual(item["size_bytes"], 7)
             self.assertFalse(any("seal" in c[1] for c in calls))
+            self.assertEqual(token.call_args.args, ("https://example.test", "github-ra2-bundle-publish"))
 
     def test_repository_id_can_come_from_the_environment(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "a"
             path.write_bytes(b"x")
-            with patch.dict(os.environ, BUNDLE_REPOSITORY_ID="fixed-id"), patch.object(
-                    playtest, "api_json", side_effect=[(201, {}), (201, {"items": []})]) as api:
-                playtest.add_to_bundle("https://example.test/repos/raw/binaries", "t", "1.0.0", {"p": path})
+            with patch.object(playtest, "api_json", side_effect=[(201, {}), (201, {"items": []})]) as api:
+                add_to_bundle("https://example.test/repos/raw/binaries", "1.0.0", {"p": path},
+                              repository_id="fixed-id")
             self.assertEqual([c.args[0] for c in api.call_args_list], ["POST", "POST"])
             self.assertEqual(api.call_args_list[1].args[3]["items"][0]["source_repo_id"], "fixed-id")
 
@@ -90,13 +102,15 @@ class ContentTests(unittest.TestCase):
             replies = [(200, {"repositories": [{"name": "binaries", "id": "r"}]}),
                        (409, {"code": "conflict"}), (201, {"items": []})]
             with patch.object(playtest, "api_json", side_effect=replies) as api:
-                playtest.add_to_bundle("https://example.test/repos/raw/binaries", "t", "1.0.0", {"p": path})
+                add_to_bundle("https://example.test/repos/raw/binaries", "1.0.0", {"p": path})
             self.assertEqual(api.call_count, 3)
+            with patch.object(playtest, "api_json", side_effect=OSError("down")):
+                add_to_bundle("https://example.test/repos/raw/binaries", "1.0.0", {"p": path})
             output = io.StringIO()
-            with patch.object(playtest, "api_json", side_effect=OSError("down")), contextlib.redirect_stdout(output):
-                playtest.add_to_bundle("https://example.test/repos/raw/binaries", "t", "1.0.0", {"p": path})
-            # The annotation is asserted here and kept out of the CI log of the test run itself.
-            self.assertIn("::warning::Release bundle was not updated: down", output.getvalue())
+            with patch.object(playtest, "oidc_token", side_effect=OSError("no token")),                     contextlib.redirect_stdout(output):
+                playtest.add_to_bundle("https://example.test/repos/raw/binaries", "1.0.0", {"p": path})
+            # Never fails the release; the annotation is asserted without reaching the CI log.
+            self.assertIn("::warning::Release bundle was not updated: no token", output.getvalue())
 
     def test_existing_release_is_immutable(self):
         with tempfile.TemporaryDirectory() as temp:

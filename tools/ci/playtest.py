@@ -166,7 +166,7 @@ def package(platform, build):
     (dist / "SHA256SUMS").write_text("".join(f"{digest(p)}  {p.name}\n" for p in files), encoding="utf-8")
 
 
-def oidc_token(server):
+def oidc_token(server, policy=None):
     request_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
     separator = "&" if "?" in request_url else "?"
     request = Request(request_url + separator + "audience=" + quote(server, safe=""), headers={
@@ -175,7 +175,7 @@ def oidc_token(server):
     with urlopen(request, timeout=30) as response:
         jwt = json.load(response)["value"]
     print("::add-mask::" + jwt, flush=True)
-    payload = json.dumps({"policy": os.environ["PLAYTEST_OIDC_POLICY"], "token": jwt}).encode()
+    payload = json.dumps({"policy": policy or os.environ["PLAYTEST_OIDC_POLICY"], "token": jwt}).encode()
     request = Request(server + "/api/v1/auth/oidc/exchange", data=payload,
                       headers={"Content-Type": "application/json"})
     with urlopen(request, timeout=30) as response:
@@ -232,16 +232,21 @@ def api_json(method, url, token, body=None):
             error.close()
 
 
-def add_to_bundle(base, token, version, files):
+def add_to_bundle(base, version, files):
     """Group published files into one OpenArtifact release bundle named after the product.
 
     `files` maps repository paths (as served below `base`) to local files. Adding is idempotent,
     so every platform job can contribute to the same draft bundle. The bundle stays a draft:
     sealing it (optionally with a GPG signature) is a deliberate maintainer step. A grouping
     problem never fails a release whose files are already published, so it only warns.
+
+    The bundle is written by one dedicated principal (OIDC policy github-ra2-bundle-publish) for
+    every workflow, because bundles are authorized per owner and several jobs share one bundle.
     """
     try:
         parts = urlsplit(base)
+        token = oidc_token(f"{parts.scheme}://{parts.netloc}",
+                           os.environ.get("BUNDLE_OIDC_POLICY", "github-ra2-bundle-publish"))
         api = f"{parts.scheme}://{parts.netloc}/api/v1"
         repository = PurePosixPath(parts.path).name
         name = os.environ.get("BUNDLE_NAME", "BobotArena2")
@@ -286,7 +291,7 @@ def publish(build, platform):
         upload(path, url, token)
         published[f"ra2-rs/playtest/{build}/{platform}/{path.name}"] = path
         print(f"Published {path.name}")
-    add_to_bundle(base, token, release_version(build), published)
+    add_to_bundle(base, release_version(build), published)
 
 
 if __name__ == "__main__":

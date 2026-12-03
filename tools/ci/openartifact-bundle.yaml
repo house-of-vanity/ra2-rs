@@ -1,0 +1,58 @@
+# Applied by the OpenArtifact PostSync job. One principal owns the BobotArena2 release
+# bundles that the ra2-rs android and playtest workflows fill with their published files
+# (bundles are authorized per owner, and several jobs share one bundle). It is a separate
+# principal from the per-workflow publishers, so a bundle problem never touches the files.
+apiVersion: openartifact.io/v1
+kind: ServiceAccount
+metadata:
+  name: ra2-bundle-publisher
+spec:
+  description: Groups ra2-rs release files into OpenArtifact release bundles from GitHub Actions
+---
+# Creating a bundle requires read access to at least one whole repository; a path-scoped
+# permission does not count. The repository is public, so this grants nothing new.
+apiVersion: openartifact.io/v1
+kind: PermissionTarget
+metadata:
+  name: ra2-bundle-read
+spec:
+  repository_filter: '^binaries$'
+  path_pattern: '^.*$'
+  actions: [read]
+  assignments:
+    users: [ra2-bundle-publisher]
+---
+apiVersion: openartifact.io/v1
+kind: PermissionTarget
+metadata:
+  name: ra2-bundle-write
+spec:
+  repository_filter: '^binaries$'
+  path_pattern: '^ra2-rs/.*$'
+  actions: [read, write]
+  assignments:
+    users: [ra2-bundle-publisher]
+---
+apiVersion: openartifact.io/v1
+kind: OIDCTrustPolicy
+metadata:
+  name: github-ra2-bundle-publish
+spec:
+  issuer: https://token.actions.githubusercontent.com
+  audience: https://repo.hexor.cy
+  service_account: ra2-bundle-publisher
+  token_ttl_seconds: 900
+  enabled: true
+  conditions:
+    - claim: repository
+      patterns: [house-of-vanity/ra2-rs]
+    - claim: ref
+      patterns: ['refs/tags/*']
+    - claim: workflow_ref
+      patterns:
+        - 'house-of-vanity/ra2-rs/.github/workflows/android.yml@refs/tags/*'
+        - 'house-of-vanity/ra2-rs/.github/workflows/playtest.yml@refs/tags/*'
+    - claim: environment
+      patterns: [android, playtest]
+    - claim: event_name
+      patterns: [push]

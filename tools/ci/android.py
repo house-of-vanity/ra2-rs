@@ -162,7 +162,7 @@ def publish(apk, tag):
     for path in (staged, stage / "release.json", stage / "SHA256SUMS"):
         playtest.upload(path, f"{directory}/{quote(path.name)}", token)
         print(f"Published {path.name}")
-    playtest.add_to_bundle(base, token, version, {
+    playtest.add_to_bundle(base, version, {
         f"{PREFIX}/{tag}/{path.name}": path for path in (staged, stage / "release.json", stage / "SHA256SUMS")})
     # The F-Droid publisher polls this pointer; move it only once the APK is in place.
     pointer = pointer_for(version)
