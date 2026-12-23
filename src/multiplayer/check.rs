@@ -7,7 +7,7 @@ use arena_net::{
 };
 use arena_net_io::session::{Node, Stage};
 use bevy::{
-    camera::RenderTarget,
+    camera::{RenderTarget, visibility::RenderLayers},
     input::{ButtonState, mouse::MouseButtonInput},
     time::TimeUpdateStrategy,
 };
@@ -410,6 +410,19 @@ fn resize_check_window(world: &mut World, image: &Handle<Image>, width: u32, hei
     );
 }
 
+/// Render layers of the attach point boxes in the workshop's component preview.
+fn attach_point_layers(world: &mut World) -> Vec<RenderLayers> {
+    let boxes: Vec<_> = world
+        .query::<(&Name, &Children)>()
+        .iter(world)
+        .filter(|(name, _)| name.as_str() == "Attachment point")
+        .flat_map(|(_, children)| children.iter())
+        .collect();
+    boxes
+        .into_iter()
+        .filter_map(|e| world.get::<RenderLayers>(e).cloned())
+        .collect()
+}
 fn check_footer(world: &World) {
     let output = world.resource::<legacy_ui::Output>();
     let mut right = 0.0;
@@ -701,6 +714,10 @@ fn inspect(world: &mut World) {
         }
         125 => {
             assert_eq!(world.resource::<Navigation>().page, Page::Workshop);
+            assert!(
+                !attach_point_layers(world).is_empty(),
+                "The workshop preview drew no attach points"
+            );
             click(world, &mut h, "back button");
             h.stage = 126;
         }
@@ -732,6 +749,13 @@ fn inspect(world: &mut World) {
                 return;
             }
             assert!(!world.resource::<battle::Session>().net_waiting);
+            let arena = RenderLayers::layer(battle::LAYER);
+            assert!(
+                !attach_point_layers(world)
+                    .iter()
+                    .any(|layers| layers.intersects(&arena)),
+                "The workshop's attach point boxes show in the arena"
+            );
             let e = world.resource::<battle::Session>().robots[1].bodies[0];
             h.moved = Some(world.get::<Transform>(e).unwrap().translation);
             h.stage = 7;

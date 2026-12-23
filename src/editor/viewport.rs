@@ -75,6 +75,10 @@ pub struct Pick {
     pub face: usize,
     pub uv: Vec2,
 }
+/// Attach points in the component preview. They outlive the workshop page, so this must not be
+/// the layer of any other scene.
+const PREVIEW_OVERLAY_LAYER: usize = 14;
+
 #[derive(Component)]
 pub(super) struct SelectableSurface {
     index: usize,
@@ -185,7 +189,7 @@ pub fn setup(
     let main = camera(&mut commands, &target, 7);
     let preview = camera(&mut commands, &preview_target, 8);
     let main_overlay = camera(&mut commands, &target, 9);
-    let preview_overlay = camera(&mut commands, &preview_target, 10);
+    let preview_overlay = camera(&mut commands, &preview_target, PREVIEW_OVERLAY_LAYER);
     for overlay in [main_overlay, preview_overlay] {
         commands.entity(overlay).insert(Camera {
             is_active: false,
@@ -886,7 +890,7 @@ pub fn update(
                             &mut commands,
                             "Attachment point",
                             Transform::from_matrix(marker_pose(socket)),
-                            10,
+                            PREVIEW_OVERLAY_LAYER,
                         );
                         commands.entity(marker).insert(ChildOf(root));
                     }
