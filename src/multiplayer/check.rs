@@ -492,10 +492,11 @@ fn inspect(world: &mut World) {
             let state = world.resource::<legacy_ui::State>();
             assert!(state.dialogs.is_empty(), "Refresh opened a modal");
             let rows = &state.cells["server listbox"];
+            let columns = super::browser::WIDTHS.len();
             assert_eq!(rows[0].label, "Axle's Lobby");
-            assert_eq!(rows[4].label, "Rivet's Lobby");
-            if let Some(progress) = rows.get(8) {
-                assert_eq!(rows.len(), 9);
+            assert_eq!(rows[columns].label, "Rivet's Lobby");
+            if let Some(progress) = rows.get(2 * columns) {
+                assert_eq!(rows.len(), 2 * columns + 1);
                 assert!(progress.key.is_empty());
                 if h.search_labels.last() != Some(&progress.label) {
                     h.search_labels.push(progress.label.clone());
@@ -506,8 +507,8 @@ fn inspect(world: &mut World) {
                 world.insert_non_send(h);
                 return;
             }
-            assert_eq!(rows.len(), 8);
-            for row in rows.chunks_exact(4) {
+            assert_eq!(rows.len(), 2 * columns);
+            for row in rows.chunks_exact(columns) {
                 assert_eq!(row[0].label, Settings::lobby_name(&row[1].label));
                 assert_eq!(
                     row[3].label,
