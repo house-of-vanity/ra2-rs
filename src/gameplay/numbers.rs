@@ -63,6 +63,7 @@ pub(crate) fn project(
     mut ui: ResMut<State>,
     output: Res<Output>,
     nav: Res<Navigation>,
+    settings: Res<crate::settings::EngineSettings>,
     garage: Res<crate::garage::Garage>,
     battle: Option<Res<crate::battle::Session>>,
     editor: Res<crate::editor::Editor>,
@@ -124,18 +125,20 @@ pub(crate) fn project(
             });
         }
         // Match renders to the full window, including the 4:3 HUD's side margins.
-        for robot in &session.robots {
-            labels(
-                &mut ui,
-                &robot.damage.health.numbers,
-                robot.id,
-                player.id,
-                pose.to_matrix().inverse(),
-                fov,
-                window.width() / window.height(),
-                "@screen",
-                overstep,
-            );
+        if settings.status_messages {
+            for robot in &session.robots {
+                labels(
+                    &mut ui,
+                    &robot.damage.health.numbers,
+                    robot.id,
+                    player.id,
+                    pose.to_matrix().inverse(),
+                    fov,
+                    window.width() / window.height(),
+                    "@screen",
+                    overstep,
+                );
+            }
         }
     } else if nav.page == Page::Workshop
         && editor.mode == crate::editor::Mode::Test

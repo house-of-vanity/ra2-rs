@@ -24,7 +24,10 @@ pub struct EngineSettings {
     pub vsync: bool,
     pub msaa: u32,
     pub shadows: bool,
-    pub diagnostics: bool,
+    /// Match status bars, damage numbers and immobility warnings.
+    /// Saved as `diagnostics`, so existing settings files keep loading.
+    #[serde(rename = "diagnostics")]
+    pub status_messages: bool,
     /// Logical presentation pack; gameplay never depends on this value.
     pub ui_appearance: String,
     /// Local player identity, restored before the multiplayer screen is built.
@@ -43,7 +46,7 @@ impl Default for EngineSettings {
             // Mobile GPUs: cheaper and safer defaults.
             msaa: if cfg!(target_os = "android") { 1 } else { 4 },
             shadows: !cfg!(target_os = "android"),
-            diagnostics: true,
+            status_messages: true,
             ui_appearance: "original".into(),
             multiplayer_name: "Player".into(),
             music_volume: volume_gain_percent(30.),
@@ -189,6 +192,7 @@ mod tests {
             fullscreen: true,
             msaa: 8,
             music_volume: 0.,
+            status_messages: false,
             ..default()
         };
         let restored: EngineSettings = ron::from_str(&ron::to_string(&s).unwrap()).unwrap();
@@ -199,6 +203,9 @@ mod tests {
         assert_eq!(volume_position(legacy.game_volume), 30.);
         assert_eq!(volume_position(EngineSettings::default().music_volume), 30.);
         assert_eq!(legacy.music_volume, 35.);
+        assert!(legacy.status_messages);
+        let hidden: EngineSettings = ron::from_str("(version:1,diagnostics:false)").unwrap();
+        assert!(!hidden.status_messages);
         assert!(
             EngineSettings {
                 game_volume: 101.,
