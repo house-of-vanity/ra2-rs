@@ -1,6 +1,7 @@
 //! Engine-independent asset data. No file formats, ECS, renderer or physics backend.
 //! Coordinates are right-handed, Y-up; transforms and local geometry stay separate.
 pub use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
+pub mod camera;
 pub mod damage;
 pub mod editor;
 pub mod mechanism;

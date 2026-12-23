@@ -1,6 +1,6 @@
 //! Declarative extraction of the shipped Introduction generators. Never runs Python.
 use super::arenas::{arguments, calls, number, quoted, vector};
-use arena_core::{Quat, Vec3};
+use arena_core::{Quat, Vec3, camera};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug)]
@@ -184,13 +184,7 @@ impl Introduction {
                     end: result.duration + value(&args[7]),
                     position: [vector(&args[0]).unwrap(), vector(&args[3]).unwrap()],
                     rotation: [rotation(&args[1]).unwrap(), rotation(&args[4]).unwrap()],
-                    fov: [value(&args[2]), value(&args[5])].map(|v| {
-                        if v > std::f32::consts::PI {
-                            v.to_radians()
-                        } else {
-                            v
-                        }
-                    }),
+                    fov: [value(&args[2]), value(&args[5])].map(camera::field_of_view),
                 }),
                 Action::Sound(paths) if !paths.is_empty() => {
                     seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -210,7 +204,7 @@ fn rotation(text: &str) -> Result<Quat, String> {
     if v.len() != 2 {
         return Err("Invalid native camera rotation".into());
     }
-    Ok(Quat::from_rotation_y(-number(&v[1])?) * Quat::from_rotation_x(-number(&v[0])?))
+    Ok(camera::rotation(number(&v[0])?, number(&v[1])?))
 }
 impl Timeline {
     pub fn camera(&self, age: f32) -> Option<(Vec3, Quat, f32)> {

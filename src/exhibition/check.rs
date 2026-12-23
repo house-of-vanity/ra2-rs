@@ -120,8 +120,8 @@ fn camera_key(world: &mut World, state: ButtonState) {
         .single(world)
         .unwrap();
     world.write_message(bevy::input::keyboard::KeyboardInput {
-        key_code: KeyCode::F3,
-        logical_key: bevy::input::keyboard::Key::F3,
+        key_code: KeyCode::F2,
+        logical_key: bevy::input::keyboard::Key::F2,
         state,
         text: None,
         repeat: false,
@@ -332,7 +332,7 @@ fn run(world: &mut World, mut check: Local<Check>) {
                     );
                     camera_key(world, ButtonState::Released);
                     check.camera_step = 3;
-                    info!("PASS: F3 cycles Automatic / Player and updates the native HUD");
+                    info!("PASS: F2 cycles Automatic / Player and updates the native HUD");
                 }
                 _ => {}
             }

@@ -44,13 +44,36 @@ pub(crate) struct MatchAudioPlugin;
 impl Plugin for MatchAudioPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Bank>()
-            .add_systems(Startup, listener.after(super::setup))
-            .add_systems(Update, play.after(super::lifecycle));
+            .add_systems(Startup, listener)
+            .add_systems(Update, play.after(super::lifecycle))
+            .add_systems(Update, listen.after(Presentation));
     }
 }
-fn listener(mut commands: Commands, cameras: Query<Entity, With<MatchCamera>>) {
-    for camera in &cameras {
-        commands.entity(camera).insert(SpatialListener::new(0.3));
+#[derive(Component)]
+struct Ears;
+fn listener(mut commands: Commands) {
+    commands.spawn((Ears, SpatialListener::new(0.3), Transform::default()));
+}
+/// Farthest the match is heard from. Volume falls with distance squared, so at an arena
+/// camera up to 58 m away the fight would be silent.
+const HEARING: f32 = 10.5;
+fn listen(
+    session: Res<Session>,
+    cameras: Query<&Transform, (With<MatchCamera>, Without<Ears>)>,
+    bodies: Query<&Transform, (With<RobotBody>, Without<Ears>)>,
+    mut ears: Query<&mut Transform, With<Ears>>,
+) {
+    let (Ok(camera), Ok(mut ears)) = (cameras.get(session.camera), ears.single_mut()) else {
+        return;
+    };
+    *ears = *camera;
+    if session.cameras.view() != arena_core::camera::View::Player
+        && let Some(robot) = session.local_robot()
+        && let Some(body) = robot.bodies.first()
+        && let Ok(body) = bodies.get(*body)
+    {
+        let offset = camera.translation - body.translation;
+        ears.translation = body.translation + offset.clamp_length_max(HEARING);
     }
 }
 fn settings(spatial: bool, looping: bool, volume: f32) -> PlaybackSettings {
@@ -328,5 +351,60 @@ fn play(
                 entity.insert(IntroVoice);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arena_core::camera::{ArenaCameras, Selector, WatchCamera};
+
+    #[test]
+    fn a_distant_arena_camera_still_hears_the_robot() {
+        let mut app = App::new();
+        let camera = app
+            .world_mut()
+            .spawn((MatchCamera, Transform::from_xyz(3., 58., 0.)))
+            .id();
+        let body = app
+            .world_mut()
+            .spawn((RobotBody, Transform::from_xyz(3., 0., 0.)))
+            .id();
+        let mut robot = RobotInstance::new(1, Entity::PLACEHOLDER, default());
+        robot.bodies.push(body);
+        app.insert_resource(Session {
+            camera,
+            robots: vec![robot],
+            ..default()
+        })
+        .add_systems(Startup, listener)
+        .add_systems(Update, listen);
+        let heard_from = |app: &mut App| {
+            app.update();
+            app.world_mut()
+                .query_filtered::<&Transform, With<Ears>>()
+                .single(app.world())
+                .unwrap()
+                .translation
+        };
+        assert_eq!(heard_from(&mut app), Vec3::new(3., 58., 0.));
+        let mut cameras = Selector::new(ArenaCameras {
+            watch: vec![WatchCamera {
+                name: String::new(),
+                position: Vec3::ZERO,
+                distance: [1., 2.],
+                fov: [1., 1.],
+            }],
+            ..default()
+        });
+        cameras.next_watch();
+        app.world_mut().resource_mut::<Session>().cameras = cameras;
+        assert_eq!(heard_from(&mut app), Vec3::new(3., HEARING, 0.));
+        app.world_mut()
+            .get_mut::<Transform>(camera)
+            .unwrap()
+            .translation
+            .y = 4.;
+        assert_eq!(heard_from(&mut app), Vec3::new(3., 4., 0.));
     }
 }
