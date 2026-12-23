@@ -1,9 +1,38 @@
 //! Native component category HP and chassis surface-area strength.
-use crate::components::ComponentDefinition;
+use crate::{assembly::ResolvedComponent, components::ComponentDefinition};
 use arena_core::{
-    health::{Health, PartHealth},
-    robot::RobotDefinition,
+    Vec3,
+    health::{Health, InternalPart, PartHealth},
+    robot::{RobotAssembly, RobotDefinition},
 };
+
+/// Parts that chassis damage reaches: those bolted straight to the chassis (native
+/// mount level 1). Native 0x45d600 takes a part's position from its first rigid body.
+pub fn internals(
+    robot: &RobotDefinition,
+    assembly: &RobotAssembly,
+    models: &[ResolvedComponent],
+) -> Vec<InternalPart> {
+    robot
+        .components
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, c)| c.parent == Some(0))
+        .map(|(component, _)| {
+            let model = &models[component].model;
+            let origin = model
+                .all_bodies()
+                .first()
+                .and_then(|b| model.object(&b.proxy).or_else(|| model.object(&b.name)))
+                .map_or(Vec3::ZERO, |o| o.transform.w_axis.truncate());
+            InternalPart {
+                component,
+                position: assembly.parts[component].transform.transform_point3(origin),
+            }
+        })
+        .collect()
+}
 
 pub fn build(
     robot: &RobotDefinition,

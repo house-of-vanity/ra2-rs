@@ -55,6 +55,7 @@ pub(super) fn source(name: &str) -> (Blueprint, Frame) {
         robots: vec![arena_net::session::Robot {
             slot: 0,
             hp: r.damage.health.parts.iter().map(|p| p.current).collect(),
+            internal: r.damage.health.parts.iter().map(|p| p.internal).collect(),
             energy: r.rig.as_ref().unwrap().electrical.remaining,
             air: r.rig.as_ref().unwrap().pneumatic.remaining,
             motors: r
@@ -455,5 +456,43 @@ fn native_prediction_rebuild_keeps_authoritative_detachment_and_hp() {
             .iter()
             .map(|p| p.position)
             .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+#[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
+fn native_prediction_matches_a_host_whose_internals_are_worn() {
+    let (source, initial) = source("C.R.U.S.H");
+    let run = |frame: &Frame| {
+        let mut scene = Scene::new(source.clone()).unwrap();
+        scene.restore(frame).unwrap();
+        for sequence in 1..=60 {
+            let levels = input(&scene, sequence);
+            scene.step(&InputCommand {
+                sequence,
+                levels,
+                edges: vec![],
+            });
+        }
+        scene
+    };
+    let mut worn = initial.clone();
+    for (internal, hp) in worn.robots[0]
+        .internal
+        .iter_mut()
+        .zip(&initial.robots[0].hp)
+    {
+        *internal = hp * 0.75;
+    }
+    let host = run(&worn);
+    // What a client decodes from the wire, applied to its own undamaged blueprint.
+    let bytes = arena_net::session::encode(&worn).unwrap();
+    let client = run(&arena_net::session::decode(&bytes).unwrap());
+    assert_eq!(client.checkpoint(60).internal, worn.robots[0].internal);
+    let position = |scene: &Scene| Vec3::from_array(scene.poses()[0].position);
+    assert_eq!(position(&host), position(&client));
+    assert!(
+        position(&host).distance(position(&run(&initial))) > 0.01,
+        "worn motors drive like new ones, so this test proves nothing"
     );
 }

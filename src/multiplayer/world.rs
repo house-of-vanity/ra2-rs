@@ -171,6 +171,7 @@ pub(super) fn capture(
         robots.push(Robot {
             slot: slot as u8,
             hp: r.damage.health.parts.iter().map(|p| p.current).collect(),
+            internal: r.damage.health.parts.iter().map(|p| p.internal).collect(),
             energy: r.rig.as_ref().map_or(0., |r| r.electrical.remaining),
             air: r.rig.as_ref().map_or(0., |r| r.pneumatic.remaining),
             motors: r
@@ -459,8 +460,16 @@ pub(super) fn apply(
                     );
                 }
             }
-            for (p, hp) in robot.damage.health.parts.iter_mut().zip(&state.hp) {
+            for ((p, hp), internal) in robot
+                .damage
+                .health
+                .parts
+                .iter_mut()
+                .zip(&state.hp)
+                .zip(&state.internal)
+            {
                 p.current = hp.min(p.maximum);
+                p.internal = internal.min(p.maximum);
             }
             if let Some(rig) = &mut robot.rig {
                 rig.electrical.remaining = state.energy.min(rig.electrical.capacity);

@@ -69,6 +69,8 @@ pub(crate) struct State {
     pub health: Health,
     pub shell: Option<super::surface::Shell>,
     pub supplies: Vec<Supply>,
+    /// Parts bolted to the chassis, which share the damage of nearby chassis hits.
+    pub internals: Vec<arena_core::health::InternalPart>,
     /// Other damage sources (hazards, scripted weapons) use the same HP path.
     pub pending: Vec<(usize, f32, Vec3)>,
     /// Credited attacker (PLACEHOLDER for recoil/environment), hit part, applied HP, position.
@@ -86,6 +88,27 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn connected_properties(&self) -> ReadWorldMassProperties {
         self.assembly.properties
+    }
+    /// Every hit on a part, from contacts and hazards alike. `to_chassis` maps the
+    /// world into the chassis frame, where the internal parts are placed.
+    fn hurt(
+        &mut self,
+        component: usize,
+        amount: f32,
+        point: Vec3,
+        source: Option<u32>,
+        to_chassis: Option<Mat4>,
+    ) -> Option<arena_core::health::DamageEvent> {
+        match to_chassis {
+            Some(to_chassis) if component == 0 => self.health.apply_to_chassis(
+                amount,
+                point,
+                source,
+                to_chassis.transform_point3(point),
+                &self.internals,
+            ),
+            _ => self.health.apply_from(component, amount, point, source),
+        }
     }
 }
 #[allow(clippy::type_complexity)]
@@ -335,9 +358,17 @@ pub(crate) fn contacts(
         if garage.damage.age < 0.6 {
             continue;
         }
+        let to_chassis = garage
+            .bodies
+            .first()
+            .and_then(|root| poses.get(*root).ok())
+            .map(|(pose, _, _)| pose.to_matrix().inverse());
         let mut broken = vec![];
         for (component, amount, point) in std::mem::take(&mut garage.damage.pending) {
-            if let Some(e) = garage.damage.health.apply(component, amount, point) {
+            if let Some(e) = garage
+                .damage
+                .hurt(component, amount, point, None, to_chassis)
+            {
                 if e.destroyed && component > 0 {
                     broken.push(component);
                 }
@@ -368,8 +399,7 @@ pub(crate) fn contacts(
             let source = source_ids.get(&credited).copied();
             let event = garage
                 .damage
-                .health
-                .apply_from(component, amount, point, source);
+                .hurt(component, amount, point, source, to_chassis);
             if event.is_some_and(|e| e.destroyed) && component > 0 {
                 broken.push(component);
             }

@@ -38,6 +38,17 @@ pub struct RigJoint {
     pub start: f32,
     pub stop: f32,
 }
+impl RigJoint {
+    /// The same actuator slowed by damage. Native motors, servos and pistons scale
+    /// their commanded speed by `PartHealth::effectiveness`.
+    pub fn slowed(&self, effectiveness: f32) -> Self {
+        Self {
+            speed: self.speed * effectiveness,
+            return_speed: self.return_speed * effectiveness,
+            ..self.clone()
+        }
+    }
+}
 #[derive(Clone, Debug, Default)]
 pub struct Rig {
     pub bodies: Vec<RigBody>,
@@ -56,9 +67,23 @@ pub struct Rig {
 pub struct Reservoir {
     pub capacity: f32,
     pub remaining: f32,
+    /// Rate the sources deliver in their present condition.
     pub max_rate: f32,
+    /// Rate they deliver undamaged. Damaged batteries and air tanks still drain at
+    /// this rate (native 0x4b40a0 / 0x4b40c0).
+    pub rated: f32,
 }
 impl Reservoir {
+    /// Pool the working sources, given as (stored amount, rated output, effectiveness).
+    pub fn connect(&mut self, sources: impl Iterator<Item = (f32, f32, f32)>) {
+        (self.capacity, self.max_rate, self.rated) = (0.0, 0.0, 0.0);
+        for (capacity, rate, effectiveness) in sources {
+            self.capacity += capacity;
+            self.max_rate += rate * effectiveness;
+            self.rated += rate;
+        }
+        self.remaining = self.remaining.min(self.capacity);
+    }
     pub fn fraction(&self) -> f32 {
         if self.capacity > 0.0 {
             (self.remaining / self.capacity).clamp(0.0, 1.0)
@@ -70,8 +95,14 @@ impl Reservoir {
         if demand <= 0.0 {
             return 1.0;
         }
-        let rate = demand.min(self.max_rate).min(self.remaining / dt.max(1e-6));
-        self.remaining = (self.remaining - rate * dt).max(0.0);
+        if self.max_rate <= 0.0 {
+            return 0.0;
+        }
+        let drain = self.rated / self.max_rate;
+        let rate = demand
+            .min(self.max_rate)
+            .min(self.remaining / (drain * dt.max(1e-6)));
+        self.remaining = (self.remaining - rate * drain * dt).max(0.0);
         (rate / demand).clamp(0.0, 1.0)
     }
     pub fn refill(&mut self) {
@@ -386,6 +417,7 @@ mod tests {
             capacity: 10.0,
             remaining: 10.0,
             max_rate: 3.0,
+            rated: 3.0,
         };
         assert_eq!(r.consume(6.0, 2.0), 0.5);
         assert_eq!(r.remaining, 4.0);
@@ -394,6 +426,31 @@ mod tests {
         assert_eq!(r.consume(6.0, 1.0), 0.0);
         r.refill();
         assert_eq!(r.fraction(), 1.0);
+    }
+    #[test]
+    fn a_damaged_source_delivers_less_and_drains_faster() {
+        // Two equal batteries of 100, one at half output.
+        let pool = |effectiveness| {
+            let mut r = Reservoir {
+                remaining: 200.,
+                ..Default::default()
+            };
+            r.connect([(100., 10., 1.), (100., 10., effectiveness)].into_iter());
+            r
+        };
+        let mut intact = pool(1.);
+        assert_eq!(intact.consume(20., 1.), 1.);
+        assert_eq!(intact.remaining, 180.);
+        let mut damaged = pool(0.5);
+        assert_eq!(damaged.capacity, 200.);
+        assert_eq!((damaged.max_rate, damaged.rated), (15., 20.));
+        assert_eq!(damaged.consume(20., 1.), 0.75);
+        assert_eq!(damaged.remaining, 180.);
+        damaged.remaining = 10.;
+        assert_eq!(damaged.consume(15., 1.), 0.5);
+        assert_eq!(damaged.remaining, 0.);
+        damaged.connect(std::iter::empty());
+        assert_eq!((damaged.capacity, damaged.consume(1., 1.)), (0., 0.));
     }
     #[test]
     fn analog_switch_and_action_toggles_use_edges() {

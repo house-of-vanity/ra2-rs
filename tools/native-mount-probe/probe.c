@@ -1,6 +1,6 @@
 /* Developer-only, freestanding i386 probe. No original code is copied here.
  * The original executable is mapped by run.py into a disposable QEMU VM.
- * All floating-point results printed below come from its mounting, hinge and impact functions.
+ * All floating-point results printed below come from its mounting, hinge, impact and damage functions.
  */
 typedef unsigned int u32;
 #define THISCALL __attribute__((thiscall))
@@ -164,6 +164,58 @@ static void probe_materials(void) {
         puts("MATERIAL ");vec(cases[i],4);vec(&result,1);
     }
 }
+/* Internal damage: the original chassis damage handler 44f370 runs unpatched, and
+ * reaches 4df200/4e2540 (falloff) and 45f2b0 (HP) for every part. Only the part's
+ * world position getter is a stand-in, because there is no scene to ask.
+ * Mount level 1 is bolted to the chassis, level 2 to another part.
+ */
+static float *THISCALL part_position(void *self, float *out) {
+    for (int i = 0; i < 3; i++) out[i] = ((float *)self)[(0x2f0 / 4) + i];
+    return out;
+}
+static void probe_internal(void) {
+    typedef float THISCALL (*damage_fn)(void *, float, void *);
+    typedef float THISCALL (*effect_fn)(void *, float);
+    static u32 chassis[256], robot[128], part[256], part_vtable[40], handle[1], list[1], hit[32];
+    /* chassis HP, chassis maximum, hit, distance, mount level, part HP; part maximum is 400 */
+    float cases[][6] = {
+        {1000,1000,100,0,1,400}, {500,1000,100,0,1,400}, {500,1000,100,0.5f,1,400},
+        {500,1000,100,0.75f,1,400}, {500,1000,100,1,1,400}, {500,1000,100,2,1,400},
+        {500,1000,100,0,2,400}, {100,1000,200,0.25f,1,400}, {500,1000,100,0,1,20},
+        {500,1000,100,0,1,0},
+    };
+    for (int k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+        for (int i = 0; i < 256; i++) chassis[i] = part[i] = 0;
+        for (int i = 0; i < 128; i++) robot[i] = 0;
+        for (int i = 0; i < 32; i++) hit[i] = 0;
+        part_vtable[1] = (u32)part_position;
+        part_vtable[7] = 0x45f2b0;
+        part[0] = (u32)part_vtable;
+        part[0xe4 / 4] = (u32)cases[k][4];
+        part[0xe8 / 4] = 400;
+        ((float *)part)[0xec / 4] = cases[k][5];
+        ((unsigned char *)part)[0xf4 + 0x9c] = 1; /* damageable */
+        ((float *)part)[0x2f0 / 4] = 1 + cases[k][3];
+        ((float *)hit)[0] = 1;
+        handle[0] = (u32)part; list[0] = (u32)handle;
+        /* 406d10/406d20 read a vector's begin and end at +4/+8. */
+        robot[(0x18 + 4) / 4] = (u32)list; robot[(0x18 + 8) / 4] = (u32)(list + 1);
+        chassis[0xe8 / 4] = (u32)cases[k][1];
+        ((float *)chassis)[0xec / 4] = cases[k][0];
+        chassis[0xf0 / 4] = (u32)robot;
+        ((damage_fn)0x44f370)(chassis, cases[k][2], hit);
+        puts("INTERNAL "); vec(cases[k], 6);
+        vec((float *)part + 0xec / 4, 1);
+        vec((float *)chassis + 0xec / 4, 1);
+    }
+    float health[] = {400, 300, 200, 100, 0};
+    for (int k = 0; k < sizeof(health) / sizeof(health[0]); k++) {
+        part[0xe8 / 4] = 400;
+        ((float *)part)[0xec / 4] = health[k];
+        float result = ((effect_fn)0x45fa90)(part, 1);
+        puts("EFFECTIVENESS "); vec(health + k, 1); vec(&result, 1);
+    }
+}
 void probe_main(void) {
     puts("MATH START\n");
     /* Select the executable's own scalar D3DX dispatch table. This avoids
@@ -199,5 +251,6 @@ void probe_main(void) {
     probe_hinges();
     probe_impacts();
     probe_materials();
+    probe_internal();
     puts("MATH END\n");
 }

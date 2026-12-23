@@ -34,26 +34,18 @@ pub(crate) fn motors_for(
         return;
     };
     let dt = crate::STEP as f32;
-    let mut electric_capacity = 0.;
-    let mut electric_rate = 0.;
-    let mut air_capacity = 0.;
-    let mut air_rate = 0.;
-    for s in damage
+    let supplies = damage
         .supplies
         .iter()
         .filter(|s| damage.health.operational(s.component))
-    {
-        electric_capacity += s.electricity;
-        electric_rate += s.electric_rate;
-        air_capacity += s.air;
-        air_rate += s.air_rate;
-    }
-    rig.electrical.capacity = electric_capacity;
-    rig.electrical.max_rate = electric_rate;
-    rig.electrical.remaining = rig.electrical.remaining.min(electric_capacity);
-    rig.pneumatic.capacity = air_capacity;
-    rig.pneumatic.max_rate = air_rate;
-    rig.pneumatic.remaining = rig.pneumatic.remaining.min(air_capacity);
+        .map(|s| (s, damage.health.parts[s.component].effectiveness()));
+    rig.electrical.connect(
+        supplies
+            .clone()
+            .map(|(s, output)| (s.electricity, s.electric_rate, output)),
+    );
+    rig.pneumatic
+        .connect(supplies.map(|(s, output)| (s.air, s.air_rate, output)));
     let mut measured = vec![None; rig.joints.len()];
     let mut axes = rig.joints.iter().map(|j| j.axis).collect::<Vec<_>>();
     for (_, Motor(i), joint) in joints.iter().filter(|(e, _, _)| bodies.contains(e)) {
@@ -82,19 +74,24 @@ pub(crate) fn motors_for(
         .iter()
         .enumerate()
         .map(|(i, j)| {
-            if !has_control
-                || !damage.health.operational(j.component)
-                || (j.kind == ActuatorKind::Burst
-                    && damage.health.parts[j.component].fraction() <= 0.5)
-            {
+            if !has_control || !damage.health.operational(j.component) {
                 return (None, 0., 0.);
             }
-            states[i].step(
-                j,
+            let output = damage.health.parts[j.component].effectiveness();
+            let (position, velocity, activity) = states[i].step(
+                &j.slowed(output),
                 commands.get(j.component).copied().unwrap_or_default(),
                 dt,
                 measured[i],
-            )
+            );
+            // A burst piston's activity is its share of full speed. Counted against
+            // the slowed speed, a worn piston would use more air for each stroke.
+            let share = if j.kind == ActuatorKind::BurstPiston {
+                output
+            } else {
+                1.
+            };
+            (position, velocity, activity * share)
         })
         .collect::<Vec<_>>();
     let electric: f32 = rig
@@ -109,18 +106,20 @@ pub(crate) fn motors_for(
         .zip(&targets)
         .map(|(j, t)| j.air * t.2)
         .sum();
+    // Demand above the rated output never slows a robot with intact supplies. Worn
+    // ones deliver less than rated, and then the motors share what is left.
     let e = if electric > 0. && rig.electrical.max_rate <= 0. {
         0.
     } else if electric > 0.0 {
         rig.electrical
-            .consume(electric.min(rig.electrical.max_rate), dt)
+            .consume(electric.min(rig.electrical.rated), dt)
     } else {
         f32::from(rig.electrical.remaining > 0.0 && rig.electrical.max_rate > 0.0)
     };
     let a = if air > 0. && rig.pneumatic.max_rate <= 0. {
         0.
     } else if air > 0.0 {
-        rig.pneumatic.consume(air.min(rig.pneumatic.max_rate), dt)
+        rig.pneumatic.consume(air.min(rig.pneumatic.rated), dt)
     } else {
         f32::from(rig.pneumatic.remaining > 0.0 && rig.pneumatic.max_rate > 0.0)
     };
@@ -179,10 +178,7 @@ pub(crate) fn motors_for(
             JointAxis::AngX
         };
         let health = damage.health.parts.get(spec.component);
-        let fraction = health.map_or(0., |p| p.fraction());
-        let enabled = damage.health.operational(0)
-            && health.is_some_and(|p| p.alive())
-            && !(spec.kind == ActuatorKind::Burst && fraction <= 0.5);
+        let enabled = damage.health.operational(0) && health.is_some_and(|p| p.alive());
         let supply = if !has_control || !enabled {
             0.0
         } else {
@@ -254,7 +250,7 @@ pub(crate) fn motors_for(
             } else {
                 torque
                     * supply
-                    * (0.5 + 0.5 * fraction)
+                    * health.map_or(0., |p| p.effectiveness())
                     * if position.is_some() { 1. } else { activity }
             },
         );

@@ -422,8 +422,16 @@ impl Scene {
                     fire: c[2] > 0.,
                 })
                 .collect();
-            for (p, hp) in garage.damage.health.parts.iter_mut().zip(&r.hp) {
+            for ((p, hp), internal) in garage
+                .damage
+                .health
+                .parts
+                .iter_mut()
+                .zip(&r.hp)
+                .zip(&r.internal)
+            {
                 p.current = *hp;
+                p.internal = *internal;
             }
             garage.running = false;
         }
@@ -505,6 +513,7 @@ impl Scene {
         Robot {
             slot: self.source.slot as u8,
             hp: r.damage.health.parts.iter().map(|p| p.current).collect(),
+            internal: r.damage.health.parts.iter().map(|p| p.internal).collect(),
             energy: r.rig.as_ref().unwrap().electrical.remaining,
             air: r.rig.as_ref().unwrap().pneumatic.remaining,
             motors: r
