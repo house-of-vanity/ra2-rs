@@ -7,7 +7,7 @@ use crate::legacy_ui::{
     controls::{Controls, set},
     widgets::visible,
 };
-const WIDTHS: [f32; 5] = [136., 98., 56., 70., 48.];
+pub(super) const WIDTHS: [f32; 5] = [136., 98., 56., 70., 48.];
 pub(super) fn build(
     net: &Multiplayer,
     assets: &LegacyAssets,

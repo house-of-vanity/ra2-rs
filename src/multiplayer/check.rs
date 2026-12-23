@@ -7,7 +7,7 @@ use arena_net::{
 };
 use arena_net_io::session::{Node, Stage};
 use bevy::{
-    camera::RenderTarget,
+    camera::{RenderTarget, visibility::RenderLayers},
     input::{ButtonState, mouse::MouseButtonInput},
     time::TimeUpdateStrategy,
 };
@@ -410,6 +410,19 @@ fn resize_check_window(world: &mut World, image: &Handle<Image>, width: u32, hei
     );
 }
 
+/// Render layers of the attach point boxes in the workshop's component preview.
+fn attach_point_layers(world: &mut World) -> Vec<RenderLayers> {
+    let boxes: Vec<_> = world
+        .query::<(&Name, &Children)>()
+        .iter(world)
+        .filter(|(name, _)| name.as_str() == "Attachment point")
+        .flat_map(|(_, children)| children.iter())
+        .collect();
+    boxes
+        .into_iter()
+        .filter_map(|e| world.get::<RenderLayers>(e).cloned())
+        .collect()
+}
 fn check_footer(world: &World) {
     let output = world.resource::<legacy_ui::Output>();
     let mut right = 0.0;
@@ -492,10 +505,11 @@ fn inspect(world: &mut World) {
             let state = world.resource::<legacy_ui::State>();
             assert!(state.dialogs.is_empty(), "Refresh opened a modal");
             let rows = &state.cells["server listbox"];
+            let columns = super::browser::WIDTHS.len();
             assert_eq!(rows[0].label, "Axle's Lobby");
-            assert_eq!(rows[4].label, "Rivet's Lobby");
-            if let Some(progress) = rows.get(8) {
-                assert_eq!(rows.len(), 9);
+            assert_eq!(rows[columns].label, "Rivet's Lobby");
+            if let Some(progress) = rows.get(2 * columns) {
+                assert_eq!(rows.len(), 2 * columns + 1);
                 assert!(progress.key.is_empty());
                 if h.search_labels.last() != Some(&progress.label) {
                     h.search_labels.push(progress.label.clone());
@@ -506,8 +520,8 @@ fn inspect(world: &mut World) {
                 world.insert_non_send(h);
                 return;
             }
-            assert_eq!(rows.len(), 8);
-            for row in rows.chunks_exact(4) {
+            assert_eq!(rows.len(), 2 * columns);
+            for row in rows.chunks_exact(columns) {
                 assert_eq!(row[0].label, Settings::lobby_name(&row[1].label));
                 assert_eq!(
                     row[3].label,
@@ -700,6 +714,10 @@ fn inspect(world: &mut World) {
         }
         125 => {
             assert_eq!(world.resource::<Navigation>().page, Page::Workshop);
+            assert!(
+                !attach_point_layers(world).is_empty(),
+                "The workshop preview drew no attach points"
+            );
             click(world, &mut h, "back button");
             h.stage = 126;
         }
@@ -731,6 +749,13 @@ fn inspect(world: &mut World) {
                 return;
             }
             assert!(!world.resource::<battle::Session>().net_waiting);
+            let arena = RenderLayers::layer(battle::LAYER);
+            assert!(
+                !attach_point_layers(world)
+                    .iter()
+                    .any(|layers| layers.intersects(&arena)),
+                "The workshop's attach point boxes show in the arena"
+            );
             let e = world.resource::<battle::Session>().robots[1].bodies[0];
             h.moved = Some(world.get::<Transform>(e).unwrap().translation);
             h.stage = 7;
