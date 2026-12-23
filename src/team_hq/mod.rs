@@ -390,6 +390,14 @@ impl Headquarters {
                 nav.page = Page::Workshop;
             }
             "import button" => {
+                if !self.slot_selected {
+                    // Leave the slot unselected: the next import then takes another empty one
+                    // instead of replacing this robot.
+                    let robots = self.teams.records[self.team()?].robots();
+                    self.slot = (0..6).find(|slot| !robots.contains(slot)).ok_or(
+                        "All six robot slots are full. Select the robot you want to replace, then choose Import Bot again.",
+                    )?;
+                }
                 ui.values.insert("import path".into(), String::new());
                 self.dialog = Some(Dialog::Import);
             }
@@ -654,8 +662,7 @@ fn sync(
             ui.cells
                 .insert("robot grid".into(), robot_cells(&hq, id, &mut assets));
             if !hq.slot_selected {
-                ui.disabled
-                    .extend(["workshop button".into(), "import button".into()]);
+                ui.disabled.insert("workshop button".into());
             }
             if !hq.slot_selected || !team.robots().contains(&hq.slot) {
                 ui.disabled
@@ -826,6 +833,69 @@ fn sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_without_a_selected_slot_fills_the_first_empty_one() {
+        let mut teams = Teams::default();
+        teams.active.push(0);
+        for slot in [0, 1, 3] {
+            teams.records[0].set_robot(slot, true).unwrap();
+        }
+        let mut app = App::new();
+        app.insert_resource(Headquarters {
+            root: PathBuf::new(),
+            teams,
+            selected: Some(0),
+            slot: 0,
+            slot_selected: false,
+            tab: 0,
+            dialog: None,
+            logo: String::new(),
+            revision: 0,
+        })
+        .insert_resource(Navigation {
+            page: Page::TeamHQ,
+            back: Page::Main,
+        })
+        .init_resource::<legacy_ui::State>()
+        .init_resource::<LegacyAssets>()
+        .add_systems(Update, sync);
+        app.update();
+        let disabled = &app.world().resource::<legacy_ui::State>().disabled;
+        assert!(!disabled.contains("import button"));
+        assert!(disabled.contains("workshop button"));
+
+        let mut hq = app.world_mut().remove_resource::<Headquarters>().unwrap();
+        let press = |hq: &mut Headquarters, name: &str| {
+            let settings = EngineSettings::default();
+            hq.activate(
+                name,
+                "",
+                &mut legacy_ui::State::default(),
+                &mut Editor::default(),
+                &mut Navigation {
+                    page: Page::TeamHQ,
+                    back: Page::Main,
+                },
+                &mut Draft(settings.clone()),
+                &settings,
+            )
+        };
+        for slot in [2, 4, 5] {
+            press(&mut hq, "import button").unwrap();
+            assert!(matches!(hq.dialog.take(), Some(Dialog::Import)));
+            assert_eq!(hq.slot, slot);
+            hq.teams.records[0].set_robot(slot, true).unwrap();
+        }
+
+        // A full team never loses a robot the player did not pick.
+        let error = press(&mut hq, "import button").unwrap_err();
+        assert!(error.contains("Select the robot you want to replace"));
+        assert!(hq.dialog.is_none());
+        press(&mut hq, "robot:1").unwrap();
+        press(&mut hq, "import button").unwrap();
+        assert!(matches!(hq.dialog, Some(Dialog::Import)));
+        assert_eq!(hq.slot, 1);
+    }
     #[test]
     #[ignore = "requires the original UI and BOT assets"]
     fn original_hq_edits_native_teams_and_robot_slots_without_losing_saved_state() {
