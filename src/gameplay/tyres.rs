@@ -164,15 +164,24 @@ pub(crate) fn contacts(
             continue;
         }
         let count = patches.len() as f32;
-
-        let driven = garage.rig.as_ref().map_or(1, |r| {
-            r.joints
-                .iter()
-                .filter(|j| {
-                    j.kind == ActuatorKind::Spin && !garage.damage.bodies[j.child].wheels.is_empty()
-                })
-                .count()
-        }) as f32;
+        // Wheels turned by a motor that a control reaches. The others are idlers:
+        // they carry weight and resist sliding, but neither pull nor brake.
+        let powered: BTreeSet<Entity> = garage
+            .rig
+            .iter()
+            .flat_map(|r| &r.joints)
+            .filter(|j| {
+                j.kind == ActuatorKind::Spin
+                    && !garage.damage.bodies[j.child].wheels.is_empty()
+                    && garage
+                        .document
+                        .as_ref()
+                        .is_none_or(|d| d.wired(j.component))
+            })
+            .map(|j| garage.bodies[j.child])
+            .collect();
+        let driven = powered.len() as f32;
+        let pulling = patches.keys().filter(|p| powered.contains(&p.0)).count() as f32;
         let connected = garage.damage.connected_properties();
         let mut sums = BTreeMap::<Entity, ExternalImpulse>::new();
         let mut grounded = BTreeSet::new();
@@ -209,8 +218,12 @@ pub(crate) fn contacts(
             });
             let mut point = patch.point / patch.samples;
             let up = patch.normal.normalize_or_zero();
+            // Native 4856f0 gives each driven wheel its full thrust, however many
+            // idlers the robot has, so idlers must not dilute the traction budget.
+            let idler = !powered.contains(&entity);
+            let share = if idler { count } else { pulling };
             let load = configuration.gravity.length() * crate::STEP as f32
-                / (connected.effective_inv_mass.x * count).max(0.00001);
+                / (connected.effective_inv_mass.x * share).max(0.00001);
             let axle = drive.map_or_else(
                 || (pose.rotation * tread.axle).normalize_or_zero(),
                 |(data, _, parent, _)| parent.rotation * data.local_basis1() * Vec3::X,
@@ -294,14 +307,23 @@ pub(crate) fn contacts(
                 let inv = inverse(&connected, point, forward) * count
                     + other_motion.map_or(0., |(_, p)| inverse(p, point, forward));
                 let limit = (tread.grip * load).min(if motor.max_force > 0. {
-                    motor.max_force / radius * crate::STEP as f32 * driven / count
+                    motor.max_force / radius * crate::STEP as f32 * driven / share
                 } else {
                     tread.grip * load
                 });
                 // Solver adaptation: RPM sets the surface-speed goal; force and
                 // resource budgets still cap traction. Zero input keeps passive
                 // rolling drag instead of disabling ground resistance entirely.
-                let response = if motor.max_force > 0. { 8. } else { 4. };
+                // Idlers use the original's rolling resistance (6f3de8), unless there
+                // is nothing else to stop the robot: Parry reuses a rolling wheel's
+                // contact normal, which then leans along the roll and keeps it going.
+                let response = if idler && pulling > 0. {
+                    0.5
+                } else if motor.max_force > 0. {
+                    8.
+                } else {
+                    4.
+                };
                 if inv > 0. {
                     impulse += forward
                         * ((target - relative.dot(forward))
@@ -389,5 +411,204 @@ pub(crate) fn contacts(
                 commands.entity(entity).insert(impulse);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arena_core::{
+        JointKind,
+        health::PartHealth,
+        robot::{ControlBinding, RobotComponent},
+    };
+    use bevy::time::TimeUpdateStrategy;
+
+    /// Forward speed after two seconds of a cart with four drive motors, of which
+    /// the first `wired` have a control. It starts at `speed` and gets `throttle`.
+    fn cart(wired: usize, speed: f32, throttle: f32) -> f32 {
+        const RADIUS: f32 = 0.15;
+        let step = std::time::Duration::from_secs_f64(crate::STEP);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin))
+            .insert_resource(Time::<Fixed>::from_seconds(crate::STEP))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(step))
+            .insert_resource(TimestepMode::Fixed {
+                dt: crate::STEP as f32,
+                substeps: 1,
+            })
+            .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_fixed_schedule())
+            .add_systems(
+                FixedUpdate,
+                (drive::motors, damage::capture, contacts)
+                    .chain()
+                    .before(PhysicsSet::SyncBackend),
+            );
+        let world = app.world_mut();
+        let context = world
+            .spawn((
+                RapierContextSimulation::default(),
+                RapierConfiguration::new(1.),
+            ))
+            .id();
+        let link = RapierContextEntityLink(context);
+        world.spawn((
+            RigidBody::Fixed,
+            Collider::cuboid(50., 0.5, 50.),
+            Transform::from_xyz(0., -0.5, 0.),
+            link,
+        ));
+
+        // Components: chassis, control board, four motors, their four wheels.
+        let mut document = arena_core::editor::Workshop::new().robot;
+        document.components = ["Chassis", "ControlBoard"]
+            .into_iter()
+            .chain(["SpinMotor"; 4])
+            .chain(["Wheel"; 4])
+            .map(|class| RobotComponent {
+                parent: None,
+                parent_mount: 0,
+                own_mount: 0,
+                mounting: Default::default(),
+                class: class.into(),
+                definition: String::new(),
+                settings: Default::default(),
+            })
+            .collect();
+        document.bindings = (0..wired)
+            .map(|i| ControlBinding {
+                component: 2 + i,
+                controller: [0, 0],
+                key: 0,
+                action: "Spin Clockwise".into(),
+            })
+            .collect();
+        let mut robot = RobotInstance::new(1, context, default());
+        robot.active = true;
+        robot.running = true;
+        robot.damage.health.parts = vec![PartHealth::new(100., true); 10];
+        robot.commands = vec![Command::default(); 10];
+        for command in &mut robot.commands[2..2 + wired] {
+            command.drive = throttle;
+        }
+        robot.states = vec![ActuatorState::default(); 4];
+        let mut rig = Rig {
+            control_board: true,
+            ..default()
+        };
+
+        let centre = Vec3::Y * RADIUS;
+        let velocity = Velocity::linear(Vec3::NEG_Z * speed);
+        robot.bodies.push(
+            world
+                .spawn((
+                    RobotBody,
+                    RigidBody::Dynamic,
+                    Collider::cuboid(0.3, 0.05, 0.5),
+                    ColliderMassProperties::Mass(40.),
+                    Transform::from_translation(centre),
+                    velocity,
+                    ReadWorldMassProperties::default(),
+                    link,
+                ))
+                .id(),
+        );
+        robot.damage.bodies.push(damage::BodyParts {
+            masses: vec![(0, 40.)],
+            ..default()
+        });
+        for i in 0..4 {
+            let anchor = Vec3::new([-0.4, 0.4][i % 2], 0., [-0.4, 0.4][i / 2]);
+            let rotation = Quat::from_rotation_arc(Vec3::Y, Vec3::X);
+            let collider = Collider::round_cylinder(0.04, RADIUS - 0.01, 0.01);
+            let joint = GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+                .local_anchor1(anchor)
+                .contacts_enabled(false)
+                .build();
+            let wheel = world
+                .spawn((
+                    RobotBody,
+                    RigidBody::Dynamic,
+                    Collider::compound(vec![(Vec3::ZERO, rotation, collider.clone())]),
+                    ColliderMassProperties::Mass(2.),
+                    Friction {
+                        coefficient: 0.,
+                        combine_rule: CoefficientCombineRule::Min,
+                    },
+                    Transform::from_translation(centre + anchor),
+                    velocity,
+                    ReadWorldMassProperties::default(),
+                    Tyres(vec![Tread {
+                        component: 6 + i,
+                        axle: Vec3::X,
+                        center: Vec3::ZERO,
+                        ground_reach: RADIUS + 0.025,
+                        grip: 1.,
+                        resistance: 0.2,
+                    }]),
+                    link,
+                    ImpulseJoint::new(robot.bodies[0], joint),
+                    drive::Motor(i),
+                ))
+                .id();
+            robot.bodies.push(wheel);
+            robot.damage.bodies.push(damage::BodyParts {
+                solids: vec![damage::Solid {
+                    component: 6 + i,
+                    tool: false,
+                    profile: default(),
+                    position: Vec3::ZERO,
+                    rotation,
+                    collider,
+                }],
+                masses: vec![(6 + i, 2.)],
+                wheels: vec![(6 + i, RADIUS)],
+                ..default()
+            });
+            rig.joints.push(RigJoint {
+                component: 2 + i,
+                parent: 0,
+                child: 1 + i,
+                anchor,
+                axis: Vec3::X,
+                child_rotation: Quat::IDENTITY,
+                kind: ActuatorKind::Spin,
+                motion: JointKind::Hinge {
+                    limited: false,
+                    friction: 0.,
+                    limits: [0.; 2],
+                },
+                limits: None,
+                speed: 50.,
+                return_speed: 0.,
+                force: 5.,
+                burst_force: 0.,
+                electricity: 0.,
+                air: 0.,
+                start: 0.,
+                stop: 0.,
+            });
+        }
+        let chassis = robot.bodies[0];
+        robot.document = Some(document);
+        robot.rig = Some(rig);
+        app.insert_resource(crate::garage::Garage::simulation(robot));
+        for _ in 0..240 {
+            app.update();
+        }
+        app.world().get::<Velocity>(chassis).unwrap().linear.z.abs()
+    }
+
+    #[test]
+    fn unwired_drive_motors_do_not_brake() {
+        let (full, half) = (cart(4, 0., 1.), cart(2, 0., 1.));
+        assert!(full > 1., "the cart does not drive: {full:.2} m/s");
+        assert!(half > 0.8 * full, "{half:.2} of {full:.2} m/s");
+    }
+
+    #[test]
+    fn a_robot_without_wired_motors_stays_put() {
+        let speed = cart(0, 1., 0.);
+        assert!(speed < 0.1, "still rolls at {speed:.2} m/s");
     }
 }

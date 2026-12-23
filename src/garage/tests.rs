@@ -2246,3 +2246,44 @@ fn crush_hammer_contact_does_not_mirror_hp_into_the_tool() {
             .any(|n| n.source == Some(0))
     );
 }
+
+#[test]
+#[ignore = "requires native C.R.U.S.H.; a drive motor without a control must not brake"]
+fn unwired_drive_motors_roll_freely() {
+    // Top speed and turn in degrees from holding one key for 1.5 s.
+    let hold = |key: i32, unwired: &[usize]| {
+        let (mut app, mut robot) = native_garage("Teams/Team0/Bot0.bot");
+        robot.bindings.retain(|b| !unwired.contains(&b.component));
+        app.world_mut()
+            .resource_mut::<Editor>()
+            .document
+            .load(robot.clone());
+        for _ in 0..240 {
+            app.update();
+        }
+        let body = app.world().resource::<Garage>().bodies[0];
+        let nose =
+            |app: &App| (app.world().get::<Transform>(body).unwrap().rotation * Vec3::NEG_Z).xz();
+        press_native_keys(&mut app, &robot, &[key]);
+        let (mut speed, mut turn, mut last) = (0_f32, 0_f32, nose(&app));
+        for _ in 0..180 {
+            app.update();
+            let velocity = app.world().get::<Velocity>(body).unwrap().linear;
+            speed = speed.max(velocity.xz().length());
+            let now = nose(&app);
+            turn += last.angle_to(now);
+            last = now;
+        }
+        (speed, turn.abs().to_degrees())
+    };
+    // C.R.U.S.H. steers with motors 3 and 4 only.
+    let (full, _) = hold(17, &[]);
+    let (half, _) = hold(17, &[1, 2]);
+    let (_, turn) = hold(30, &[1, 2]);
+    println!("UNWIRED speed {half:.2} of {full:.2} m/s, turn {turn:.0} deg");
+    assert!(
+        half > 0.8 * full,
+        "unwired wheels brake: {half:.2} of {full:.2} m/s"
+    );
+    assert!(turn > 100., "unwired wheels stall the turn: {turn:.0} deg");
+}

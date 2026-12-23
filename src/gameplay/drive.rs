@@ -143,7 +143,16 @@ pub(crate) fn motors_for(
             }
         })
         .collect();
-    let wheel_drives = wheel_radii.iter().flatten().count().max(1) as f32;
+    // A drive motor without a control is an idler. It takes no share of the budget.
+    let wheel_drives = rig
+        .joints
+        .iter()
+        .zip(&wheel_radii)
+        .filter(|(j, radius)| {
+            radius.is_some() && document.as_ref().is_none_or(|d| d.wired(j.component))
+        })
+        .count()
+        .max(1) as f32;
     // Opposed wheel commands used for tank steering cancel the pitch
     // reaction. Preserve their differential torque instead of weakening turns.
     let mut reaction = Vec3::ZERO;
