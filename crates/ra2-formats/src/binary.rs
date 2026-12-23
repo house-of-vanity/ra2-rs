@@ -339,15 +339,29 @@ impl Reader<'_> {
                 self.indices(color_count)?;
             }
         }
-        let mut faces = vec![];
         self.context = format!("mesh {name}: normals");
+        let mut normals = vec![]; // of the face, then of its three corners
+        for _ in 0..face_count {
+            normals.push([
+                self.vector()?,
+                self.vector()?,
+                self.vector()?,
+                self.vector()?,
+            ]);
+        }
+        let repair = swapped_normals(&vertices, &indices, &normals);
+        if repair.is_some() {
+            self.report
+                .warnings
+                .push(format!("Mesh {name}: normals had Y and Z swapped"));
+        }
+        let mut faces = vec![];
         for (i, (vertices, material)) in indices.into_iter().enumerate() {
-            self.vector()?; // face normal; keep the three corner normals
-            let normals = [
-                reflect(self.vector()?).normalize_or_zero(),
-                reflect(self.vector()?).normalize_or_zero(),
-                reflect(self.vector()?).normalize_or_zero(),
-            ];
+            let [_, corners @ ..] = normals[i];
+            let normals = corners.map(|n| {
+                let n = repair.map_or(n, |sign| sign * swap_yz(n));
+                reflect(n).normalize_or_zero()
+            });
             let uv = uv_faces
                 .get(i)
                 .map_or([[0.0; 2]; 3], |f| f.map(|j| uv_vertices[j].to_array()));
@@ -610,6 +624,43 @@ impl Reader<'_> {
         self.finish(&c);
         Ok(())
     }
+}
+
+fn swap_yz(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, v.z, v.y)
+}
+/// Some fan exporters leave normals in 3ds Max's axes, with Y and Z swapped, and the
+/// corner normals often point inwards as well. Curved armour then shades as if lit from
+/// the wrong side. Compares the file's normals with its triangles, and returns the sign
+/// that makes the swapped corner normals point outwards, or None if nothing is wrong.
+fn swapped_normals(
+    vertices: &[Vec3],
+    triangles: &[([usize; 3], usize)],
+    normals: &[[Vec3; 4]],
+) -> Option<f32> {
+    let mut count = 0.;
+    // How well the face and corner normals fit, as written and with Y and Z swapped.
+    let (mut written, mut swapped) = ([0.; 2], [0.; 2]);
+    for (&(triangle, _), &[face, a, b, c]) in triangles.iter().zip(normals) {
+        let [p, q, r] = triangle.map(|i| reflect(vertices[i]));
+        let outward = (r - p).cross(q - p).normalize_or_zero();
+        if outward == Vec3::ZERO {
+            continue;
+        }
+        count += 1.;
+        for (n, group, weight) in [
+            (face, 0, 1.),
+            (a, 1, 1. / 3.),
+            (b, 1, 1. / 3.),
+            (c, 1, 1. / 3.),
+        ] {
+            let n = n.normalize_or_zero();
+            written[group] += outward.dot(n) * weight;
+            swapped[group] += outward.dot(swap_yz(n)) * weight;
+        }
+    }
+    let fits_better = |group: usize| swapped[group].abs() > written[group].abs() + 0.05 * count;
+    (swapped[0] > 0.9 * count && fits_better(0) && fits_better(1)).then_some(swapped[1].signum())
 }
 
 pub fn decode(bytes: &[u8]) -> Result<ImportedModel> {
