@@ -9,6 +9,12 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
+fn start_ai(app: &mut App) {
+    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
+    app.init_resource::<crate::multiplayer::Multiplayer>()
+        .add_systems(FixedUpdate, ai::update.before(drive::motors));
+}
+
 #[test]
 #[ignore = "requires original Scout and garage assets (RA2_GAME_DIR)"]
 fn scout_ai_drives_toward_opponent_headlessly() {
@@ -97,8 +103,7 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
         environment: loaded.entities,
         ..default()
     });
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    start_ai(&mut app);
     let mut best = start.distance(goal);
     let mut highest = start.y;
     for _ in 0..(crate::STEP.recip() as usize * 120) {
@@ -150,8 +155,7 @@ fn check_approach(path: &str, direction: &str, offset: Vec2) {
         robots: vec![opponent, scout],
         ..default()
     });
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    start_ai(&mut app);
 
     let initial_distance = start.translation.distance(target_position);
     let mut closest = initial_distance;
@@ -209,6 +213,16 @@ approach_test!(
     0.,
     -1.
 );
+
+// Robots built sideways: the original scripts give them a nose of -90 degrees.
+approach_test!(lugnut_ai_front, "AI/Team9/Bot1.bot", "front", 0., 1.);
+approach_test!(lugnut_ai_left, "AI/Team9/Bot1.bot", "left", 1., 0.);
+approach_test!(lugnut_ai_right, "AI/Team9/Bot1.bot", "right", -1., 0.);
+approach_test!(lugnut_ai_behind, "AI/Team9/Bot1.bot", "behind", 0., -1.);
+approach_test!(tornado_ai_front, "AI/Team13/Bot1.bot", "front", 0., 1.);
+approach_test!(tornado_ai_left, "AI/Team13/Bot1.bot", "left", 1., 0.);
+approach_test!(tornado_ai_right, "AI/Team13/Bot1.bot", "right", -1., 0.);
+approach_test!(tornado_ai_behind, "AI/Team13/Bot1.bot", "behind", 0., -1.);
 
 #[test]
 #[ignore = "requires original Scout, Sting Ray and garage assets (RA2_GAME_DIR)"]
@@ -295,9 +309,8 @@ fn native_ai_robots_approach_and_contact_each_other() {
     let mut movement = [0.0_f32; 2];
     let mut contact_ticks = 0;
     let mut attributed_damage = [false; 2];
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
     app.world_mut().resource_mut::<Session>().phase = Phase::Playing;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    start_ai(&mut app);
     for _ in 0..(crate::STEP.recip() as usize * 10) {
         app.update();
         let current = positions(app.world());

@@ -52,13 +52,19 @@ impl WiringAnalysis {
     /// Analyze actual component bindings and rigid bodies. Invalid bindings and
     /// degenerate joint axes are ignored, as in the native control evaluator.
     pub fn new(robot: &RobotDefinition, rig: &Rig) -> Self {
+        Self::facing(robot, rig, 0.0)
+    }
+
+    /// As [`Self::new`], for a robot that drives and fights with another side of
+    /// its chassis in front: `nose` is that side's yaw from the chassis's front.
+    pub fn facing(robot: &RobotDefinition, rig: &Rig, nose: f32) -> Self {
         let heading = if robot.heading.is_finite() {
             robot.heading
         } else {
             0.0
         };
         let rotation = arena_core::Quat::from_rotation_y(heading);
-        let forward = rotation * Vec3::NEG_Z;
+        let forward = rotation * arena_core::Quat::from_rotation_y(nose) * Vec3::NEG_Z;
         let left = Vec3::Y.cross(forward);
         let mut wheels = Vec::new();
         let mut steering = Vec::new();
@@ -160,6 +166,18 @@ impl WiringAnalysis {
             reload_ticks,
             continuous,
             side_scale,
+        }
+    }
+
+    /// The side to put in front, given the one a script names: `nose`, or the
+    /// robot's own front. Scripts name robots, so a player's robot can share a name
+    /// with one built sideways. Turn sideways only if nothing drives it otherwise.
+    pub fn usable_nose(robot: &RobotDefinition, rig: &Rig, nose: f32) -> f32 {
+        let backwards = nose.cos() < -0.99;
+        if backwards || Self::new(robot, rig).wheels.is_empty() {
+            nose
+        } else {
+            0.0
         }
     }
 
@@ -435,6 +453,7 @@ mod tests {
         mechanism::{RigBody, RigJoint},
         robot::{ControlBinding, Controller, RobotComponent},
     };
+    use std::f32::consts::{FRAC_PI_2, PI};
 
     fn component(class: &str) -> RobotComponent {
         RobotComponent {
@@ -556,6 +575,61 @@ mod tests {
             }),
         );
         assert!(!out[5].fire);
+    }
+    #[test]
+    fn a_robot_built_sideways_drives_with_its_nose_in_front() {
+        let (r, mut rig) = fixture();
+        // The nose is the chassis's left side (-X), with a wheel on either side of it.
+        rig.joints[0].axis = -Vec3::Z;
+        rig.joints[1].axis = Vec3::Z;
+        for (body, z) in [(0, 1.0), (1, -1.0)] {
+            rig.bodies[body].frame = Mat4::from_translation(Vec3::new(0.0, 0.0, z));
+        }
+        let blind = WiringAnalysis::new(&r, &rig);
+        assert_eq!((blind.wheel_count(), blind.weapons().len()), (0, 3));
+
+        let analysis = WiringAnalysis::facing(&r, &rig, FRAC_PI_2);
+        assert_eq!(analysis.wheel_count(), 2);
+        assert_eq!(analysis.weapons(), &[5]);
+        let mut ai = AiControls::new(analysis);
+        let mut native = Controls::default();
+        let mut drive = |forward, turn| {
+            let intent = Intent {
+                forward,
+                turn,
+                fire: false,
+            };
+            // Spinning up a weapon must leave the wheels alone.
+            let out = native.evaluate(&r, &ai.samples_with_spin(intent, true));
+            // Travel of each wheel towards -X: axle × up.
+            [(0, 1), (1, 3)]
+                .map(|(joint, part)| -rig.joints[joint].axis.cross(Vec3::Y).x * out[part].drive)
+        };
+        assert_eq!(drive(1.0, 0.0), [1.0, 1.0]);
+        assert_eq!(drive(-1.0, 0.0), [-1.0, -1.0]);
+        // Facing -X, left is +Z: a left turn holds that wheel back.
+        assert_eq!(drive(0.0, 1.0), [-1.0, 1.0]);
+        assert_eq!(drive(0.0, 0.0), [0.0, 0.0]);
+    }
+    #[test]
+    fn a_scripted_nose_does_not_turn_a_robot_that_drives_forwards() {
+        let (r, square) = fixture();
+        let mut splayed = square.clone();
+        for joint in &mut splayed.joints {
+            joint.axis = Quat::from_rotation_y(15_f32.to_radians()) * joint.axis;
+        }
+        let mut sideways = square.clone();
+        for joint in &mut sideways.joints[..2] {
+            joint.axis = Quat::from_rotation_y(FRAC_PI_2) * joint.axis;
+        }
+        for (rig, nose, usable) in [
+            (&square, FRAC_PI_2, 0.0),
+            (&splayed, FRAC_PI_2, 0.0),
+            (&square, PI, PI),
+            (&sideways, FRAC_PI_2, FRAC_PI_2),
+        ] {
+            assert_eq!(WiringAnalysis::usable_nose(&r, rig, nose), usable);
+        }
     }
     #[test]
     fn switches_and_on_off_actions_release_and_toggle() {
