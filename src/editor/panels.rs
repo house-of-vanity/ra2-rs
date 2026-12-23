@@ -5,7 +5,9 @@ use crate::legacy_ui::{
     Cell, State,
     assets::{LegacyAssets, decode_image},
     canvas::Pixels,
+    widgets::widget,
 };
+use arena_core::robot::Controller;
 use ra2_formats::gib::Widget;
 use std::sync::Arc;
 
@@ -72,6 +74,38 @@ pub fn key_name(code: i32) -> String {
         205 => "Right".into(),
         _ => format!("Key {code}"),
     }
+}
+pub(super) fn control_image(kind: u32) -> &'static str {
+    match kind {
+        1 => "botlab/ctrl_analog.bmp",
+        2 => "botlab/ctrl_switch.bmp",
+        _ => "botlab/ctrl_button.bmp",
+    }
+}
+/// The picture, name and keys of the control in one slot of the wiring grid.
+pub(crate) fn control_cell(
+    control: &Controller,
+    slot: usize,
+    assets: &LegacyAssets,
+) -> Option<Arc<Widget>> {
+    let mut cell = widget(assets, "botlab/control_cell.gib")?;
+    patch(
+        &mut cell,
+        "control img",
+        "_Filename",
+        control_image(control.kind),
+    );
+    let name = format!("control name:{slot}");
+    rename_exact(&mut cell, "control name", &name);
+    text(&mut cell, &name, control.name.trim_start_matches("Name: "));
+    let keys = control
+        .keys
+        .iter()
+        .map(|k| key_name(*k.get(k.len().saturating_sub(2)).unwrap_or(&0)))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    text(&mut cell, "control input", &keys);
+    Some(Arc::new(cell))
 }
 fn slot(ui: &mut State, assets: &LegacyAssets, name: &str, file: &str) {
     if let Ok(w) = assets.widget(&format!("botlab/{file}.gib")) {
@@ -225,25 +259,9 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
                 .controllers
                 .iter()
                 .find(|c| c.position == [(i % 4) as i32, (i / 4) as i32])
-                && let Ok(base) = assets.widget("botlab/control_cell.gib")
+                && let Some(template) = control_cell(c, i, assets)
             {
-                let mut template = (*base).clone();
-                patch(&mut template, "control img", "_Filename", &cell.image);
-                let name_widget = format!("control name:{i}");
-                rename_exact(&mut template, "control name", &name_widget);
-                text(
-                    &mut template,
-                    &name_widget,
-                    c.name.trim_start_matches("Name: "),
-                );
-                let keys = c
-                    .keys
-                    .iter()
-                    .map(|k| key_name(*k.get(k.len().saturating_sub(2)).unwrap_or(&0)))
-                    .collect::<Vec<_>>()
-                    .join(" / ");
-                text(&mut template, "control input", &keys);
-                cell.template = Some(Arc::new(template));
+                cell.template = Some(template);
                 cell.image.clear();
                 cell.label.clear();
             }
@@ -396,17 +414,8 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
                             key_name(*key.get(key.len().saturating_sub(2)).unwrap_or(&0)),
                         );
                     }
-                    ui.images.insert(
-                        "control image".into(),
-                        format!(
-                            "botlab/ctrl_{}.bmp",
-                            match c.kind {
-                                1 => "analog",
-                                2 => "switch",
-                                _ => "button",
-                            }
-                        ),
-                    );
+                    ui.images
+                        .insert("control image".into(), control_image(c.kind).into());
                 }
             }
             Dialog::Import | Dialog::PaintImport => {

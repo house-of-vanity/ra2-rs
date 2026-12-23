@@ -64,7 +64,7 @@ pub struct Chassis {
     pub armour_flags: [f32; 2],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Controller {
     pub name: String,
     pub position: [i32; 2],

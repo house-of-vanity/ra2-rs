@@ -566,16 +566,7 @@ fn sync(
                             .map(|c| c.name.trim_start_matches("Name: ").to_string())
                             .unwrap_or_default(),
                         image: controller
-                            .map(|c| {
-                                format!(
-                                    "botlab/ctrl_{}.bmp",
-                                    match c.kind {
-                                        1 => "analog",
-                                        2 => "switch",
-                                        _ => "button",
-                                    }
-                                )
-                            })
+                            .map(|c| panels::control_image(c.kind).to_string())
                             .unwrap_or_default(),
                         selected: editor.selected_control_slot == position,
                         ..default()
