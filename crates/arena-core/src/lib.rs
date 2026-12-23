@@ -46,6 +46,8 @@ pub struct UvChannel {
 pub struct Object {
     pub name: String,
     pub visible: bool,
+    /// The file turns back-face culling off for this mesh, whatever its material says.
+    pub double_sided: bool,
     pub parent: Option<String>,
     /// Authored node transform; scene adapters flatten parent-local empty groups.
     /// Geometry parents otherwise describe ownership of already authored frames.

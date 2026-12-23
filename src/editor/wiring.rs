@@ -322,6 +322,7 @@ mod tests {
         let object = Object {
             name: "display".into(),
             visible: true,
+            double_sided: false,
             parent: None,
             transform: Mat4::from_translation(Vec3::X * 0.2),
             vertices: vec![Vec3::splat(-0.1), Vec3::splat(0.1)],

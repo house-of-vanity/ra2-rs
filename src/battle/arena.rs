@@ -215,6 +215,7 @@ fn spawn_inner(
     let mut state = State::default();
     // Visible trim can extend inside the coarse native physics shell. A private
     // ray-only BVH keeps the camera out of it without adding gameplay colliders.
+    // It lets the camera look through fences, but not into a hollow two-sided wall.
     let mut vertices = vec![];
     let mut triangles = vec![];
     for object in display
@@ -225,12 +226,19 @@ fn spawn_inner(
         let base = vertices.len() as u32;
         vertices.extend(object.positions());
         let material = &display.materials[&object.material];
+        let mut walls = BTreeMap::new();
         for face in &object.faces {
             let material = material
                 .submaterials
                 .get(&face.material)
                 .unwrap_or(material);
-            if material.alpha >= 0.95 && material.opacity_texture.is_none() {
+            if material.alpha >= 0.95
+                && (material.opacity_texture.is_none()
+                    || object.double_sided
+                        && *walls
+                            .entry(face.material)
+                            .or_insert_with(|| cache.mostly_solid(&source, material, images)))
+            {
                 triangles.push(face.vertices.map(|v| base + v as u32));
             }
         }
@@ -822,6 +830,25 @@ mod tests {
                     if enabled { descriptor.hazards.len() } else { 0 }
                 );
                 assert_eq!(loaded.state.king.is_some(), descriptor.king_zone.is_some());
+                let camera_stops_at = |target: Vec3| {
+                    let origin = Vec3::Y * 4.;
+                    let shell = loaded.state.camera_shell.as_ref().unwrap();
+                    shell
+                        .cast_ray(
+                            Vec3::ZERO,
+                            Quat::IDENTITY,
+                            origin,
+                            target - origin,
+                            1.,
+                            false,
+                        )
+                        .is_some()
+                };
+                match descriptor.key.as_str() {
+                    "half" => assert!(camera_stops_at(Vec3::new(2., 9., 0.)), "gallery"),
+                    "parkinglot" => assert!(!camera_stops_at(Vec3::new(11., 4., 0.)), "fence"),
+                    _ => {}
+                }
                 let mut probes = vec![];
                 for start in &loaded.starts {
                     assert!(start.translation.is_finite());

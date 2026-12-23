@@ -237,6 +237,7 @@ mod tests {
             objects: vec![Object {
                 name: "panel".into(),
                 visible: true,
+                double_sided: false,
                 parent: None,
                 transform: Mat4::IDENTITY,
                 vertices: vec![

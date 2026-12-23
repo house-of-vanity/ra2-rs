@@ -320,6 +320,7 @@ fn object(node: &Node) -> Result<Option<Object>, String> {
     Ok(Some(Object {
         name: node.value("*NODE_NAME").into(),
         visible: true,
+        double_sided: mesh.number("*BACKFACE_CULL", 1.0) == 0.0,
         parent: match node.value("*NODE_PARENT") {
             "" | "(null)" => None,
             name => Some(name.into()),
