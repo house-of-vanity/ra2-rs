@@ -100,9 +100,7 @@ impl Catalog {
             if key.starts_with("components/") && key.ends_with(".txt") {
                 definitions.definitions.insert(
                     key.clone(),
-                    ComponentDefinition::parse(
-                        &std::fs::read_to_string(path).map_err(|e| e.to_string())?,
-                    ),
+                    ComponentDefinition::decode(&std::fs::read(path).map_err(|e| e.to_string())?),
                 );
             }
         }
@@ -113,21 +111,29 @@ impl Catalog {
             if definition.value("model").is_empty() {
                 continue;
             }
-            let model_key = normalize(&definition.model_path()?);
-            let source = index
-                .get(&model_key)
-                .ok_or_else(|| format!("Missing component model {model_key}"))?
-                .clone();
-            let model = if let Some(model) = models.get(&model_key) {
-                model.clone()
-            } else {
+            let loaded = (|| -> Result<_, String> {
+                let model_key = normalize(&definition.model_path()?);
+                let source = index
+                    .get(&model_key)
+                    .ok_or_else(|| format!("Missing component model {model_key}"))?
+                    .clone();
+                if let Some(model) = models.get(&model_key) {
+                    return Ok((source, model.clone()));
+                }
                 let model = Arc::new(
                     decoder
                         .decode(&std::fs::read(&source).map_err(|e| e.to_string())?)?
                         .model,
                 );
                 models.insert(model_key, model.clone());
-                model
+                Ok((source, model))
+            })();
+            let (source, model) = match loaded {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    warn!("Workshop catalog: skipped {key}: {e}");
+                    continue;
+                }
             };
             // Editing, placement proxies and the live garage use the same native
             // master-body frame as the static damage/benchmark scenes.
@@ -142,9 +148,15 @@ impl Catalog {
             if let Some(path) = index.get(&preview)
                 && !ui.images.contains_key(&preview)
             {
-                let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-                ui.images
-                    .insert(preview.clone(), decode_image(&bytes, "bmp")?);
+                match std::fs::read(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| decode_image(&bytes, "bmp"))
+                {
+                    Ok(image) => {
+                        ui.images.insert(preview.clone(), image);
+                    }
+                    Err(e) => warn!("Workshop catalog: no preview for {key}: {e}"),
+                }
             }
             components.insert(
                 key.clone(),
@@ -347,5 +359,48 @@ mod pose_tests {
             catalog.components.len()
         );
         assert!(count >= 58);
+    }
+}
+
+#[cfg(test)]
+mod community_tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_fan_part_is_skipped_and_the_others_still_load() {
+        let root = std::env::temp_dir().join(format!("ra2-catalog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Components/fan")).unwrap();
+        let write = |name: &str, bytes: &[u8]| std::fs::write(root.join(name), bytes).unwrap();
+        // An archive with no files, then a model with no materials and no objects.
+        let mut archive = b"CFL3".to_vec();
+        archive.extend([12u32, 0, 1, 8, 0].map(u32::to_le_bytes).concat());
+        archive.extend([0x78, 0x9c, 3, 0]);
+        write("Components.cfz", &archive);
+        let mut model = b"GMI".to_vec();
+        let header = [3u32, 1, 0, 0, 1, 2, 28, 0, 0, 0, 0, 0, 0, 0];
+        let lists = [7u32, 2, 4, 0, 18, 2, 4, 0];
+        model.extend(header.map(u32::to_le_bytes).concat());
+        model.extend(lists.map(u32::to_le_bytes).concat());
+        write("Components/fan/good.gmf", &model);
+        write("Components/fan/broken.gmf", b"not a model");
+        write("Components/fan/preview.bmp", b"not a picture");
+        for part in ["good", "broken", "missing"] {
+            // \xe9 is é in the encoding that fan tools write.
+            let mut text = format!("dir = fan\nmodel = {part}.gmf\npreview = preview.bmp\n");
+            text.push_str("name = caf");
+            let mut bytes = text.into_bytes();
+            bytes.push(0xe9);
+            write(&format!("Components/{part}.txt"), &bytes);
+        }
+
+        let catalog = Catalog::load(&root, &mut LegacyAssets::default());
+        std::fs::remove_dir_all(&root).unwrap();
+        let components = catalog.unwrap().components;
+        let parts: Vec<_> = components
+            .iter()
+            .map(|(key, a)| (key.as_str(), a.name()))
+            .collect();
+        assert_eq!(parts, [("components/good.txt", "café")]);
     }
 }

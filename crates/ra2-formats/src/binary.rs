@@ -151,12 +151,19 @@ impl Reader<'_> {
         self.finish(&c);
         Ok(right_handed(m))
     }
-    fn material_list(&mut self, depth: usize) -> Result<BTreeMap<usize, Material>> {
+    fn material_list(
+        &mut self,
+        depth: usize,
+        expected: Option<usize>,
+    ) -> Result<BTreeMap<usize, Material>> {
         if depth > MAX_DEPTH {
             return Err(self.error("Material nesting too deep"));
         }
         let chunk = self.chunk(7)?;
         let count = self.count(12)?;
+        if expected.is_some_and(|expected| expected != count) {
+            return Err(self.error("Submaterial count mismatch"));
+        }
         let mut materials = BTreeMap::new();
         for _ in 0..count {
             let c = self.chunk(8)?;
@@ -191,13 +198,10 @@ impl Reader<'_> {
             }
             let sub_count = self.count(0)?;
             let submaterials = if sub_count > 0 {
-                self.material_list(depth + 1)?
+                self.material_list(depth + 1, Some(sub_count))?
             } else {
                 BTreeMap::new()
             };
-            if submaterials.len() != sub_count {
-                return Err(self.error("Submaterial count mismatch"));
-            }
             let texture = textures
                 .iter()
                 .find(|(kind, _)| *kind == 1)
@@ -206,23 +210,21 @@ impl Reader<'_> {
                 .iter()
                 .find(|(kind, _)| *kind == 6)
                 .map(|(_, t)| t.clone());
-            if materials
-                .insert(
-                    id,
-                    Material {
-                        name,
-                        color,
-                        alpha,
-                        two_sided,
-                        texture,
-                        opacity_texture,
-                        submaterials,
-                    },
-                )
-                .is_some()
-            {
-                return Err(self.error("Duplicate material identifier"));
+            if materials.contains_key(&id) {
+                self.report.warnings.push(format!(
+                    "Material {id} is defined again at 0x{:x}; keeping the first definition",
+                    c.offset
+                ));
             }
+            materials.entry(id).or_insert(Material {
+                name,
+                color,
+                alpha,
+                two_sided,
+                texture,
+                opacity_texture,
+                submaterials,
+            });
             self.finish(&c);
         }
         self.finish(&chunk);
@@ -465,10 +467,22 @@ impl Reader<'_> {
             }
             31 => {
                 self.string()?;
-                let pairs = self.count(0)?;
+                // Fan exporters write "no pairs" as -1, in 32 bits or only 24.
+                let pairs = match self.bytes.get(self.pos..self.pos + 4) {
+                    Some([0xff, 0xff, 0xff, 0xff | 0x00]) => {
+                        self.u32()?;
+                        0
+                    }
+                    _ => self.count(0)?,
+                };
                 self.u32()?;
                 model.bodies.extend(self.bodies(0)?);
-                if pairs > 0 {
+                let listed = self.bytes.get(self.pos..self.pos + 4) == Some(&51u32.to_le_bytes());
+                if pairs > 0 && !listed {
+                    self.report.warnings.push(format!(
+                        "{pairs} disabled pairs declared but not listed; reading none"
+                    ));
+                } else if pairs > 0 {
                     let pair_chunk = self.chunk(51)?;
                     let count = self.count(8)?;
                     if count != pairs {
@@ -516,19 +530,16 @@ impl Reader<'_> {
                 self.extension(&c);
             }
             30 => {
+                // Fan files leave NaN in these unused settings, so skip them unread.
                 self.string()?;
-                self.vector()?;
-                self.f32()?;
-                self.f32()?;
+                self.take(20)?;
                 self.u32()?;
                 self.flag()?;
-                self.f32()?;
-                self.f32()?;
+                self.take(8)?;
                 self.flag()?;
-                self.f32()?;
-                self.f32()?;
+                self.take(8)?;
                 self.flag()?;
-                self.f32()?;
+                self.take(4)?;
                 self.u32()?;
                 self.extension(&c);
             }
@@ -636,14 +647,24 @@ pub fn decode(bytes: &[u8]) -> Result<ImportedModel> {
         r.u32()?;
     } // frame range, speed, ticks, background and ambient colors
     r.finish(&c);
-    let materials = r.material_list(0)?;
+    let materials = r.material_list(0, None)?;
     let mut model = Model {
         materials,
         ..Default::default()
     };
     let c = r.chunk(18)?;
     let count = r.count(12)?;
-    for _ in 0..count {
+    // Some fan files declare more objects than they hold, or -1 as the list's length.
+    // Accept a list that ends exactly with the file. A length past the end of the
+    // file still means a truncated download.
+    let runs_to_end = c.length == u32::MAX as usize || c.length == bytes.len() - c.start;
+    for i in 0..count {
+        if i > 0 && runs_to_end && r.pos == bytes.len() {
+            r.report.warnings.push(format!(
+                "{count} objects declared but the file ends after {i}"
+            ));
+            break;
+        }
         r.object(&mut model)?;
     }
     r.finish(&c);

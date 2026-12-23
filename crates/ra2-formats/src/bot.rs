@@ -9,6 +9,15 @@ struct Reader<'a> {
     pos: usize,
     minor: u32,
 }
+/// Length of an embedded image: a square 32-bit TGA. The game writes `size`, but opens
+/// and draws the larger paint that fan robots embed.
+pub(crate) fn image_length(bytes: &[u8], size: usize) -> Option<usize> {
+    let header = bytes.get(..18)?;
+    let [width, height] = [12, 14].map(|i| u16::from_le_bytes([header[i], header[i + 1]]) as usize);
+    let raw = header[0] == 0 && header[2] == 2 && header[16] == 32;
+    (raw && width == height && (size..=8 * size).contains(&width))
+        .then_some(18 + 4 * width * height)
+}
 impl Reader<'_> {
     fn err(&self, message: impl std::fmt::Display) -> String {
         format!("BOT at 0x{:x}: {message}", self.pos)
@@ -71,20 +80,13 @@ impl Reader<'_> {
         Ok(v.try_into().unwrap())
     }
     fn image(&mut self, size: usize) -> Result<Vec<u8>, String> {
-        let length = 18 + 4 * size * size;
+        let length = image_length(&self.bytes[self.pos..], size)
+            .ok_or_else(|| self.err("Unsupported embedded TGA layout"))?;
         let bytes = self
             .bytes
             .get(self.pos..self.pos + length)
             .ok_or_else(|| self.err("Truncated TGA image"))?
             .to_vec();
-        if bytes[0] != 0
-            || bytes[2] != 2
-            || bytes[16] != 32
-            || u16::from_le_bytes([bytes[12], bytes[13]]) as usize != size
-            || u16::from_le_bytes([bytes[14], bytes[15]]) as usize != size
-        {
-            return Err(self.err("Unsupported embedded TGA layout"));
-        }
         self.pos += length;
         Ok(bytes)
     }

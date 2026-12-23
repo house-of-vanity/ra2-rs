@@ -261,12 +261,14 @@ impl Controls {
                 value = f32::from(self.toggles[i]);
             }
             match b.action.as_str() {
-                "Spin Clockwise" | "On/Off Clockwise" | "Forward" | "Extend" => {
+                "Spin Clockwise" | "On Clockwise" | "On/Off Clockwise" | "Forward" | "Extend" => {
                     command.drive += value
                 }
-                "Spin Counter-clockwise" | "On/Off Counter-clockwise" | "Backward" | "Retract" => {
-                    command.drive -= value
-                }
+                "Spin Counter-clockwise"
+                | "On Counter-clockwise"
+                | "On/Off Counter-clockwise"
+                | "Backward"
+                | "Retract" => command.drive -= value,
                 "Left" => command.steer += value,
                 "Right" => command.steer -= value,
                 "Fire" | "Activate" => command.fire |= edge,
@@ -426,6 +428,29 @@ mod tests {
         assert_eq!(c.evaluate(&r, &[vec![1.0, 0.0]])[0].drive, 1.0);
         c.evaluate(&r, &[vec![0.0, 0.0]]);
         assert_eq!(c.evaluate(&r, &[vec![1.0, 0.0]])[0].drive, 0.0);
+    }
+    #[test]
+    fn native_on_actions_run_only_while_the_button_is_held() {
+        use crate::robot::{ControlBinding, Controller};
+        let mut r = crate::editor::Workshop::new().robot;
+        r.controllers.push(Controller {
+            name: "Spin".into(),
+            position: [0, 0],
+            kind: 4,
+            keys: vec![vec![]],
+        });
+        r.bindings.push(ControlBinding {
+            component: 0,
+            action: "On Counter-clockwise".into(),
+            controller: [0, 0],
+            key: 0,
+        });
+        let mut c = Controls::default();
+        assert_eq!(c.evaluate(&r, &[vec![1.0]])[0].drive, -1.0);
+        assert_eq!(c.evaluate(&r, &[vec![1.0]])[0].drive, -1.0);
+        assert_eq!(c.evaluate(&r, &[vec![0.0]])[0].drive, 0.0);
+        r.bindings[0].action = "On Clockwise".into();
+        assert_eq!(c.evaluate(&r, &[vec![1.0]])[0].drive, 1.0);
     }
 }
 

@@ -379,7 +379,8 @@ pub(super) fn input(
                                                 e.robot.name == p.bot_name && e.team == p.team
                                             })
                                         })
-                                        .or(net.selected);
+                                        .or(net.selected)
+                                        .or((!battle.library.is_empty()).then_some(0));
                                     net.picker_team = net
                                         .picker_bot
                                         .and_then(|i| battle.library.get(i))

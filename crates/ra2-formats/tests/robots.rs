@@ -1,4 +1,4 @@
-use arena_core::{Attachment, Mat4, Vec3};
+use arena_core::{Attachment, Mat4, Vec2, Vec3, editor::paint};
 use ra2_formats::{
     assembly::{self, ResolvedComponent},
     bot,
@@ -253,4 +253,42 @@ fn cfz_roundtrip_bounds_and_case_insensitive_keys() {
     for end in 0..bytes.len() {
         assert!(ComponentCatalog::from_cfz(&bytes[..end]).is_err());
     }
+}
+
+#[test]
+fn community_high_resolution_chassis_paint_is_kept_and_can_be_edited() {
+    let bytes = fixture(12, 1);
+    let marker = b"0\n1\n2\nfalse\n";
+    let at = bytes
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    let mut image = vec![0u8; 18];
+    image[2] = 2;
+    image[12..14].copy_from_slice(&512u16.to_le_bytes());
+    image[14..16].copy_from_slice(&512u16.to_le_bytes());
+    image[16] = 32;
+    image[17] = 32;
+    for y in 0..512 {
+        for x in 0..512 {
+            let blue = if (x + y) % 2 == 0 { 200 } else { 0 };
+            image.extend([blue, 40, 60, 0]);
+        }
+    }
+    let mut embedded = bytes[..at].to_vec();
+    embedded.extend(b"0\n1\n2\ntrue\n");
+    embedded.extend(&image);
+    embedded.extend(&bytes[at + marker.len()..]);
+    let mut robot = bot::decode(&embedded).unwrap();
+    assert_eq!(robot.chassis.texture.as_ref(), Some(&image));
+    let saved = bot::decode(&bot::encode(&robot).unwrap()).unwrap();
+    assert_eq!(saved.chassis.texture, robot.chassis.texture);
+
+    // One panel over the upper left quarter of the paint.
+    let corners = [(0., 0.), (128., 0.), (128., 128.), (0., 128.)];
+    robot.chassis.paint_layout.group_uvs = vec![corners.map(Vec2::from).to_vec()];
+    paint::fill(&mut robot.chassis, Some(0), [255, 0, 0, 255]).unwrap();
+    let (width, _, pixels) = paint::rgba(robot.chassis.texture.as_ref().unwrap()).unwrap();
+    let red = |x: usize, y: usize| pixels[(y * width + x) * 4..][..3] == [255, 0, 0];
+    assert!(red(0, 0) && red(255, 255) && !red(256, 0) && !red(0, 256));
 }
