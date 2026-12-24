@@ -5,13 +5,12 @@ use crate::{
     gameplay::RobotBody,
 };
 use bevy::prelude::*;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, f32::consts::PI};
 
 pub(super) struct Brain {
     body: Entity,
     tactics: ai_tactics::Tactics,
     controls: ai_controls::AiControls,
-    combat_sign: f32,
     obstacles: Vec<ai_tactics::Rect>,
     scan_timer: f32,
     waypoint: Option<Vec2>,
@@ -36,6 +35,7 @@ impl StuckPolicy {
         target: Option<(u32, Vec2)>,
         position: Vec2,
         recovering: bool,
+        counting_out: bool,
         dt: f32,
     ) -> bool {
         let Some((id, target_position)) = target else {
@@ -64,7 +64,8 @@ impl StuckPolicy {
         self.recovering = recovering;
         if self.wait > 0.0 {
             self.wait = (self.wait - dt).max(0.0);
-            return true;
+            // Saving energy is not worth being counted out for standing still.
+            return !counting_out;
         }
         false
     }
@@ -97,13 +98,16 @@ pub(crate) fn update(
         .filter_map(|robot| {
             let body = *robot.bodies.first()?;
             let pose = poses.get(body).ok()?;
-            let sign = *facing_cache.entry(body).or_insert_with(|| {
-                robot
-                    .document
-                    .as_ref()
-                    .map_or(1.0, |document| combat_sign(document, &catalog))
+            let nose = *facing_cache.entry(body).or_insert_with(|| {
+                let Some(document) = &robot.document else {
+                    return 0.0;
+                };
+                let nose = combat_nose(document, &catalog);
+                robot.rig.as_ref().map_or(nose, |rig| {
+                    ai_controls::WiringAnalysis::usable_nose(document, rig, nose)
+                })
             });
-            let forward = pose.rotation * Vec3::NEG_Z * sign;
+            let forward = pose.rotation * Quat::from_rotation_y(nose) * Vec3::NEG_Z;
             let health = robot
                 .damage
                 .health
@@ -190,8 +194,11 @@ pub(crate) fn update(
         let brain = brains.entry(robot.id).or_insert_with(|| Brain {
             body,
             tactics: ai_tactics::Tactics::new(robot.id as u64),
-            controls: ai_controls::AiControls::new(ai_controls::WiringAnalysis::new(document, rig)),
-            combat_sign: combat_sign(document, &catalog),
+            controls: ai_controls::AiControls::new(ai_controls::WiringAnalysis::facing(
+                document,
+                rig,
+                facing_cache[&body],
+            )),
             obstacles: Vec::new(),
             scan_timer: 0.0,
             waypoint: None,
@@ -234,6 +241,7 @@ pub(crate) fn update(
             decision.target.zip(target.map(|p| Vec2::new(p.x, p.z))),
             location,
             decision.tactic == ai_tactics::Tactic::Recover,
+            session.immobility_countdown[robot.id as usize - 1] > 0,
             crate::STEP as f32,
         );
         if brain.height_target != decision.target {
@@ -310,8 +318,7 @@ pub(crate) fn update(
                 0.0
             } else {
                 dot.max(0.25)
-            } * brain.combat_sign
-                * f32::from(!waiting),
+            } * f32::from(!waiting),
             turn: if waiting { 0.0 } else { turn },
             fire: false,
         };
@@ -359,20 +366,21 @@ fn weapon_intent(
     (distance <= 2.5 && facing >= 0.35, distance <= 6.0)
 }
 
-/// Native bindings explicitly specify the combat-facing side for stock robots.
-/// For custom designs, infer front/back only from a clearly offset weapon; a
-/// central or sideways weapon leaves the editor's forward direction unchanged.
-fn combat_sign(
+/// Yaw of the combat-facing side from the chassis's own front, in radians.
+/// Native bindings explicitly specify it for stock robots. For custom designs,
+/// infer front/back only from a clearly offset weapon; a central or sideways
+/// weapon leaves the editor's forward direction unchanged.
+fn combat_nose(
     robot: &arena_core::robot::RobotDefinition,
     catalog: &crate::editor::catalog::Catalog,
 ) -> f32 {
     if let Ok(bindings) = std::fs::read_to_string(catalog.root.join("AI/Bindings.py"))
-        && let Some(sign) = native_combat_sign(&bindings, &robot.name)
+        && let Some(nose) = native_nose(&bindings, &robot.name)
     {
-        return sign;
+        return nose;
     }
     let Ok(frozen) = catalog.freeze(robot) else {
-        return 1.0;
+        return 0.0;
     };
     let mut sum = 0.0;
     let mut count = 0;
@@ -391,13 +399,15 @@ fn combat_sign(
         }
     }
     if count > 0 && sum / count as f32 > 0.12 {
-        -1.0
+        PI
     } else {
-        1.0
+        0.0
     }
 }
 
-fn native_combat_sign(bindings: &str, robot_name: &str) -> Option<f32> {
+/// The scripts measure a heading the other way round: a nose of -90 degrees is
+/// the chassis's left side, which is a yaw of +90 degrees here.
+fn native_nose(bindings: &str, robot_name: &str) -> Option<f32> {
     for line in bindings
         .lines()
         .map(str::trim)
@@ -415,43 +425,50 @@ fn native_combat_sign(bindings: &str, robot_name: &str) -> Option<f32> {
         if let Some((_, nose)) = rest.split_once("'nose'")
             && let Some((_, value)) = nose.split_once(':')
         {
-            let value = value
-                .split([',', '}'])
-                .next()
-                .unwrap_or("")
-                .trim()
-                .replace(' ', "");
-            if value == "math.pi" || value == "-math.pi" {
-                return Some(-1.0);
-            }
-            if value == "0" || value == "0.0" {
-                return Some(1.0);
-            }
-            // Side-facing or other angles cannot be represented by reversing
-            // throttle; retain ordinary drive orientation instead.
-            return Some(1.0);
+            let value = value.split([',', '}']).next().unwrap_or("");
+            return Some(-radians(value).unwrap_or(0.0));
         }
-        return Some(1.0);
+        return Some(0.0);
     }
     None
 }
 
+/// A Python angle as the bindings write it: `math.pi`, `-math.pi / 2` or a number.
+fn radians(value: &str) -> Option<f32> {
+    let value = value.replace(' ', "");
+    let (value, divisor) = match value.split_once('/') {
+        Some((value, divisor)) => (value, divisor.parse::<f32>().ok()?),
+        None => (value.as_str(), 1.0),
+    };
+    let angle = match value {
+        "math.pi" => PI,
+        "-math.pi" => -PI,
+        number => number.parse::<f32>().ok()?,
+    } / divisor;
+    angle.is_finite().then_some(angle)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{StuckPolicy, native_combat_sign, weapon_intent};
+    use super::{StuckPolicy, native_nose, weapon_intent};
     use crate::battle::ai_tactics::Rect;
     use bevy::prelude::{Vec2, Vec3};
+    use std::f32::consts::{FRAC_PI_2, PI};
     #[test]
     fn repeated_failed_recoveries_conserve_resources_until_target_moves() {
         let mut state = StuckPolicy::default();
         let target = Some((1, Vec2::new(5.0, 0.0)));
         for _ in 0..2 {
-            assert!(!state.update(target, Vec2::ZERO, true, 0.1));
-            assert!(!state.update(target, Vec2::ZERO, false, 0.1));
+            assert!(!state.update(target, Vec2::ZERO, true, false, 0.1));
+            assert!(!state.update(target, Vec2::ZERO, false, false, 0.1));
         }
-        assert!(state.update(target, Vec2::ZERO, true, 0.1));
-        assert!(state.update(target, Vec2::ZERO, false, 0.1));
-        assert!(!state.update(Some((1, Vec2::new(7.0, 0.0))), Vec2::ZERO, false, 0.1));
+        assert!(state.update(target, Vec2::ZERO, true, false, 0.1));
+        assert!(state.update(target, Vec2::ZERO, false, false, 0.1));
+        // The immobility countdown is showing: move, whatever it costs.
+        assert!(!state.update(target, Vec2::ZERO, false, true, 0.1));
+        assert!(state.update(target, Vec2::ZERO, false, false, 0.1));
+        let moved = Some((1, Vec2::new(7.0, 0.0)));
+        assert!(!state.update(moved, Vec2::ZERO, false, false, 0.1));
     }
 
     #[test]
@@ -493,9 +510,13 @@ mod tests {
     }
     #[test]
     fn reads_original_combat_facing_without_running_python() {
-        let bindings = "# list.append( (\"Dummy\", \"Rammer\", {'nose': math.pi}) )\nlist.append( (\"BackSlash\", \"Flipper\", { 'nose' : math.pi, 'weapons': (16, 17) }) )\nlist.append( (\"Scout\", \"Flipper\", {}) )";
-        assert_eq!(native_combat_sign(bindings, "backslash"), Some(-1.0));
-        assert_eq!(native_combat_sign(bindings, "Scout"), Some(1.0));
-        assert_eq!(native_combat_sign(bindings, "Dummy"), None);
+        let bindings = "# list.append( (\"Dummy\", \"Rammer\", {'nose': math.pi}) )\nlist.append( (\"BackSlash\", \"Flipper\", { 'nose' : math.pi, 'weapons': (16, 17) }) )\nlist.append( (\"Scout\", \"Flipper\", {}) )\nlist.append( (\"LugNut\", \"Rammer\", { 'nose' : -math.pi / 2, 'turnspeed' : 1.0 }) )\nlist.append( (\"Odd\", \"Rammer\", { 'nose' : side() }) )\nlist.append( (\"Number\", \"Rammer\", { 'nose': 1.5 }) )\nlist.append( (\"Spaced\", \"Rammer\", { 'nose': - math.pi }) )";
+        assert_eq!(native_nose(bindings, "backslash"), Some(-PI));
+        assert_eq!(native_nose(bindings, "Scout"), Some(0.0));
+        assert_eq!(native_nose(bindings, "LugNut"), Some(FRAC_PI_2));
+        assert_eq!(native_nose(bindings, "Number"), Some(-1.5));
+        assert_eq!(native_nose(bindings, "Spaced"), Some(PI));
+        assert_eq!(native_nose(bindings, "Odd"), Some(0.0));
+        assert_eq!(native_nose(bindings, "Dummy"), None);
     }
 }
