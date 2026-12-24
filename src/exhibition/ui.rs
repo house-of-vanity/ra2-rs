@@ -334,12 +334,51 @@ pub(crate) fn bind(
     if let Some(error) = &s.error
         && let Some(mut dialog) = widget(&assets, "common/messagebox.gib")
     {
-        text(&mut dialog, "text box", error);
+        state.values.insert("text box".into(), error.clone());
         text(&mut dialog, "caption bar", "Exhibition");
         for name in ["yes button", "no button", "cancel button"] {
             visible(&mut dialog, name, false);
         }
         visible(&mut dialog, "ok button", true);
         state.dialogs.push(Arc::new(dialog));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_error_replaces_the_placeholder_text_of_the_message_box() {
+        let mut assets = LegacyAssets::default();
+        assets.widgets.insert(
+            "common/messagebox.gib".into(),
+            Arc::new(ra2_formats::gib::Widget {
+                kind: "Window".into(),
+                fields: default(),
+                wrapped: None,
+                children: vec![],
+            }),
+        );
+        let mut app = App::new();
+        app.insert_resource(assets)
+            .insert_resource(Session {
+                error: Some("Scout: Missing component".into()),
+                ..default()
+            })
+            .insert_resource(Navigation {
+                page: Page::Exhibition,
+                back: Page::Main,
+            })
+            .init_resource::<State>()
+            .init_resource::<crate::multiplayer::Multiplayer>()
+            .add_systems(Update, (bind, crate::battle::ui::bind));
+        for page in [Page::Exhibition, Page::Match] {
+            app.world_mut().resource_mut::<Navigation>().page = page;
+            app.update();
+            let state = app.world().resource::<State>();
+            assert_eq!(state.dialogs.len(), 1);
+            assert_eq!(state.values["text box"], "Scout: Missing component");
+        }
     }
 }

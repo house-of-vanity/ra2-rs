@@ -241,7 +241,7 @@ pub(crate) fn bind(
         None
     }) && let Some(mut dialog) = widget(&assets, "common/messagebox.gib")
     {
-        text(&mut dialog, "text box", error);
+        state.values.insert("text box".into(), error.clone());
         text(&mut dialog, "caption bar", "Exhibition");
         for name in ["yes button", "no button", "cancel button"] {
             visible(&mut dialog, name, false);
