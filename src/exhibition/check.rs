@@ -24,6 +24,8 @@ struct Check {
     camera_step: usize,
     intro_step: usize,
     frozen: Vec<(Entity, Transform)>,
+    /// Points after the first contact of the arranged collision that scored.
+    opening: Option<[f32; 4]>,
 }
 pub(crate) struct CheckPlugin;
 impl Plugin for CheckPlugin {
@@ -130,6 +132,10 @@ fn camera_key(world: &mut World, state: ButtonState) {
 }
 fn run(world: &mut World, mut check: Local<Check>) {
     check.frames += 1;
+    if check.opening.is_none() && (10..=15).contains(&check.stage) {
+        let score = world.resource::<Session>().score;
+        check.opening = score.iter().any(|points| *points > 0.).then_some(score);
+    }
     if let Some((entity, initial)) = check.watch
         && let Some(pose) = world.get::<Transform>(entity)
     {
@@ -363,6 +369,12 @@ fn run(world: &mut World, mut check: Local<Check>) {
             world
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .release(KeyCode::KeyW);
+            // The opponent is computer driven. Without power it can neither drive nor fire,
+            // so it stands still until the player hits it.
+            let mut session = world.resource_mut::<Session>();
+            let rig = session.robots[1].rig.as_mut().unwrap();
+            rig.electrical.remaining = 0.;
+            rig.pneumatic.remaining = 0.;
             // Arrange a collision between native robots; do not inject HP or points.
             let assemblies = world
                 .resource::<Session>()
@@ -411,10 +423,12 @@ fn run(world: &mut World, mut check: Local<Check>) {
                     .any(|r| r.damage.shell.as_ref().unwrap().revision > 0),
                 "Collision did not dent the chassis"
             );
+            // Only the first contact is certain to be one-sided. Later ones can include
+            // real hits by the opponent.
+            let opening = check.opening.expect("No contact scored");
             assert!(
-                session.score[1] < session.score[0] * 0.25,
-                "AFK recoil mirrored attacker points: {:?}",
-                session.score
+                opening[1] < opening[0] * 0.25,
+                "AFK recoil mirrored attacker points: {opening:?}"
             );
             let numbers = &world.resource::<legacy_ui::State>().floating_text;
             assert!(
