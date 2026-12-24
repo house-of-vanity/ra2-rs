@@ -177,6 +177,7 @@ pub struct Output {
     pub rendered: u64,
     appearance_revision: u64,
     overlay_revision: u64,
+    reminder_revision: u64,
     page: Option<crate::frontend::Page>,
     pub visible: bool,
     pub targets: BTreeMap<String, Handle<Image>>,
@@ -269,6 +270,7 @@ fn setup(
         rendered: u64::MAX,
         appearance_revision: u64::MAX,
         overlay_revision: u64::MAX,
+        reminder_revision: u64::MAX,
         page: None,
         visible: false,
         targets: BTreeMap::new(),
@@ -287,6 +289,8 @@ fn paint(
     mut nodes: Query<&mut Node>,
     overlay: Res<crate::frontend::options::OptionsUi>,
     pause: Res<crate::frontend::pause::PauseUi>,
+    reminder: Res<crate::controls_reminder::ControlsReminder>,
+    mut reminder_frame: Local<Option<((u64, u64), layout::Frame)>>,
 ) {
     let visible = nav.legacy_visible();
     if visible != output.visible {
@@ -323,6 +327,7 @@ fn paint(
         && output.page == Some(nav.page)
         && output.appearance_revision == assets.appearance_revision()
         && output.overlay_revision == modal.revision
+        && output.reminder_revision == reminder.ui.revision
         && output.size == size
         && output.scale == scale
         && output.origin == origin
@@ -364,6 +369,24 @@ fn paint(
                     }
                 }
             }
+        }
+    }
+    if reminder.is_open() && state.dialogs.is_empty() {
+        // The HUD below repaints often, so lay out the window only when it changes.
+        let key = (reminder.ui.revision, assets.appearance_revision());
+        if reminder_frame
+            .as_ref()
+            .is_none_or(|(drawn, _)| *drawn != key)
+        {
+            let new = layout::compose(&assets, &reminder.ui, size.x as usize, size.y as usize);
+            *reminder_frame = Some((key, new));
+        }
+        if let Some((_, window)) = &*reminder_frame {
+            let all = frame.pixels.bounds();
+            let own = window.regions.get("controls reminder").copied();
+            // Only the picture: the screen below keeps its hit regions, so it gets every click.
+            let clip = own.unwrap_or(all);
+            frame.pixels.image(&window.pixels, all, [1.; 4], true, clip);
         }
     }
     if matches!(
@@ -440,5 +463,6 @@ fn paint(
     output.rendered = state.revision;
     output.appearance_revision = assets.appearance_revision();
     output.overlay_revision = modal.revision;
+    output.reminder_revision = reminder.ui.revision;
     output.page = Some(nav.page);
 }
