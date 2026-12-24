@@ -439,6 +439,7 @@ mod tests {
         model.objects.push(crate::Object {
             name: "roof".into(),
             visible: true,
+            double_sided: false,
             parent: None,
             transform: Mat4::IDENTITY,
             vertices: vec![

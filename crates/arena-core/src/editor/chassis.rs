@@ -252,6 +252,7 @@ pub fn rebuild(chassis: &mut Chassis) -> Result<(), String> {
         objects: vec![Object {
             name: "chassis".into(),
             visible: true,
+            double_sided: false,
             parent: None,
             transform: Mat4::IDENTITY,
             vertices,

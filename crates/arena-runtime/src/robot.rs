@@ -131,6 +131,7 @@ mod tests {
         let tyre = Object {
             name: "tyre".into(),
             visible: true,
+            double_sided: false,
             parent: None,
             transform: Mat4::from_rotation_translation(tilt, centre),
             vertices,

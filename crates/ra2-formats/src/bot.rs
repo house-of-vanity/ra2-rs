@@ -161,6 +161,7 @@ impl Reader<'_> {
             objects: vec![Object {
                 name: "chassis".into(),
                 visible: true,
+                double_sided: false,
                 parent: None,
                 transform: Mat4::IDENTITY,
                 vertices,

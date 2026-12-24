@@ -550,6 +550,7 @@ mod tests {
         model.objects.push(Object {
             name: "roof and side".into(),
             visible: true,
+            double_sided: false,
             parent: None,
             transform: Mat4::IDENTITY,
             vertices: vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Z, Vec3::Z, -Vec3::Y],

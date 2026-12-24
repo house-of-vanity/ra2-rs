@@ -58,6 +58,7 @@ mod tests {
             parent: parent.map(str::to_owned),
             transform,
             visible: geometry,
+            double_sided: false,
             vertices: if geometry {
                 vec![Vec3::ZERO, Vec3::X, Vec3::Y]
             } else {

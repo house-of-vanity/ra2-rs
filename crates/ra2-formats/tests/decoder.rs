@@ -155,6 +155,7 @@ fn binary_geometry_transforms_uv_materials_physics_and_attachments() {
     let imported = GmfDecoder.decode(&fixture()).unwrap();
     let model = imported.model;
     let object = &model.objects[0];
+    assert!(!object.double_sided);
     assert_eq!(object.vertices[2], Vec3::new(0.0, 0.0, -1.0));
     assert_eq!(
         object.positions().next().unwrap(),
@@ -180,6 +181,20 @@ fn binary_geometry_transforms_uv_materials_physics_and_attachments() {
             .iter()
             .any(|w| w.contains("consumed"))
     );
+}
+
+#[test]
+fn a_mesh_can_turn_back_face_culling_off() {
+    let mut bytes = fixture();
+    let signature = [16u32.to_le_bytes(), 4u32.to_le_bytes()].concat();
+    let mesh = bytes.windows(8).position(|w| w == signature).unwrap();
+    // The flag closes the mesh record: 6 header words, 3 vertices, a face, 3 UVs, a UV face,
+    // no extra channels, and 4 normals.
+    let flag = mesh + 12 + 4 * (6 + 9 + 4 + 9 + 3 + 1 + 12);
+    assert_eq!(bytes[flag..flag + 4], 1u32.to_le_bytes());
+    bytes[flag] = 0;
+    let model = GmfDecoder.decode(&bytes).unwrap().model;
+    assert!(model.objects[0].double_sided);
 }
 
 #[test]

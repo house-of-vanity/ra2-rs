@@ -310,6 +310,7 @@ mod tests {
             model.objects.push(Object {
                 name: name.into(),
                 visible: true,
+                double_sided: false,
                 parent: None,
                 transform: frame * local,
                 vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Y],

@@ -9,6 +9,7 @@ use bevy::{
     },
     mesh::PrimitiveTopology,
     prelude::*,
+    render::render_resource::TextureFormat,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -46,6 +47,27 @@ impl TextureCache {
     }
     pub fn is_empty(&self) -> bool {
         self.images.is_empty()
+    }
+    /// Whether a material with a mask texture is a wall with holes rather than a mesh to see
+    /// through. A stock chain-link fence is 31% solid, the gallery in the Half arena 93%.
+    pub fn mostly_solid(
+        &mut self,
+        source: &dyn TextureSource,
+        material: &Material,
+        images: &mut Assets<Image>,
+    ) -> bool {
+        let Some(texture) = material.texture.as_ref().filter(|_| alpha_mask(material)) else {
+            return false;
+        };
+        let pixels = self
+            .load(source, &texture.file, images)
+            .ok()
+            .and_then(|handle| images.get(&handle)?.convert(TextureFormat::Rgba8UnormSrgb))
+            .and_then(|image| image.data)
+            .unwrap_or_default();
+        let (pixels, _) = pixels.as_chunks::<4>();
+        let solid = pixels.iter().filter(|pixel| pixel[3] >= 128).count();
+        solid * 2 > pixels.len()
     }
     fn load(
         &mut self,
@@ -148,6 +170,24 @@ impl PreparedModel {
         (root, objects)
     }
 }
+/// The color texture's own alpha channel says where the material has holes.
+fn alpha_mask(material: &Material) -> bool {
+    material
+        .texture
+        .as_ref()
+        .zip(material.opacity_texture.as_ref())
+        .is_some_and(|(color, opacity)| {
+            color
+                .file
+                .replace('\\', "/")
+                .eq_ignore_ascii_case(&opacity.file.replace('\\', "/"))
+                && color.channel == opacity.channel
+                && color.scale.abs_diff_eq(opacity.scale, 0.00001)
+                && color.offset.abs_diff_eq(opacity.offset, 0.00001)
+                && (color.rotation - opacity.rotation).abs() < 0.00001
+        })
+}
+
 pub fn prepare_model(
     model: &Model,
     source: &dyn TextureSource,
@@ -188,21 +228,7 @@ pub fn prepare_model(
                     })
                     .clone()
             });
-            let alpha_mask = texture.is_some()
-                && material
-                    .texture
-                    .as_ref()
-                    .zip(material.opacity_texture.as_ref())
-                    .is_some_and(|(color, opacity)| {
-                        color
-                            .file
-                            .replace('\\', "/")
-                            .eq_ignore_ascii_case(&opacity.file.replace('\\', "/"))
-                            && color.channel == opacity.channel
-                            && color.scale.abs_diff_eq(opacity.scale, 0.00001)
-                            && color.offset.abs_diff_eq(opacity.offset, 0.00001)
-                            && (color.rotation - opacity.rotation).abs() < 0.00001
-                    });
+            let alpha_mask = texture.is_some() && alpha_mask(material);
             let alpha = if material.opacity_texture.is_some() && !alpha_mask {
                 material.alpha.min(settings.opacity_map_alpha)
             } else {
@@ -240,6 +266,7 @@ pub fn prepare_model(
         }
     }
     let mut parts = vec![];
+    let mut unculled = BTreeMap::new();
     for (object_index, object) in model.objects.iter().enumerate() {
         if !object.visible || object.faces.is_empty() {
             continue;
@@ -291,12 +318,23 @@ pub fn prepare_model(
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+            let key = (object.material, sub);
+            let mut handle = &handles[&key];
+            if object.double_sided && !mat.two_sided {
+                // Keep `double_sided` off: these meshes are lit by the normals in the file,
+                // which can point against the winding.
+                handle = unculled.entry(key).or_insert_with(|| {
+                    let mut material = materials.get(handle).unwrap().clone();
+                    material.cull_mode = None;
+                    materials.add(material)
+                });
+            }
             parts.push(Part {
                 object: object_index,
                 name: format!("{} / {}", object.name, mat.name),
                 transform: object.transform,
                 mesh: meshes.add(mesh),
-                material: handles[&(object.material, sub)].clone(),
+                material: handle.clone(),
             });
             stats.meshes += 1;
             stats.triangles += faces.len();
