@@ -5,7 +5,12 @@ use crate::{Vec3, robot::RobotDefinition};
 #[derive(Clone, Debug)]
 pub struct PartHealth {
     pub maximum: f32,
+    /// HP left after direct hits. A part is destroyed when it reaches zero.
     pub current: f32,
+    /// HP lost to damage passed on by the chassis. It costs output, never the part:
+    /// the original keeps a part mounted on the chassis working at zero HP, while
+    /// here zero `current` tears it off.
+    pub internal: f32,
     pub damageable: bool,
     pub attached: bool,
 }
@@ -19,16 +24,31 @@ impl PartHealth {
         Self {
             maximum,
             current: maximum,
+            internal: 0.,
             damageable,
             attached: true,
         }
     }
     pub fn fraction(&self) -> f32 {
-        (self.current / self.maximum).clamp(0., 1.)
+        ((self.current - self.internal) / self.maximum).clamp(0., 1.)
     }
     pub fn alive(&self) -> bool {
         self.current > 0. && self.attached
     }
+    /// Share of rated output a damaged part still delivers: speed and force of a
+    /// motor, deliverable rate of a battery or air tank. Native 0x45fa90 falls
+    /// linearly from 100% at full HP to 50% at zero, never lower.
+    pub fn effectiveness(&self) -> f32 {
+        0.5 + 0.5 * self.fraction()
+    }
+}
+/// A part bolted straight to the chassis, at its origin in the chassis frame.
+/// Native 0x4e2540 sends chassis damage only to mount level 1. Parts carried by
+/// another part (wheels, blades, extenders on a motor) never receive it.
+#[derive(Clone, Copy, Debug)]
+pub struct InternalPart {
+    pub component: usize,
+    pub position: Vec3,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct DamageEvent {
@@ -48,6 +68,7 @@ pub struct DamageNumber {
 pub struct Health {
     pub parts: Vec<PartHealth>,
     pub numbers: Vec<DamageNumber>,
+    /// HP taken by direct hits, without what the chassis passed on to internals.
     pub received: f32,
 }
 impl Health {
@@ -95,6 +116,33 @@ impl Health {
                 age: 0.,
                 source,
             });
+        }
+        Some(event)
+    }
+    /// Damage the chassis and pass part of it on to the internals around `local`,
+    /// the hit point in the chassis frame. Native 0x44f370 scales the passed-on
+    /// share by how damaged the chassis was before this hit, so an intact chassis
+    /// protects its internals, and 0x4e2540 fades it linearly to nothing one world
+    /// unit away. Internal damage has no number, score or hit sound of its own.
+    pub fn apply_to_chassis(
+        &mut self,
+        amount: f32,
+        position: Vec3,
+        source: Option<u32>,
+        local: Vec3,
+        internals: &[InternalPart],
+    ) -> Option<DamageEvent> {
+        let exposed = 1. - self.parts.first()?.fraction();
+        let event = self.apply_from(0, amount, position, source)?;
+        for internal in internals {
+            let share = exposed * (1. - internal.position.distance(local));
+            if share > 0.
+                && let Some(part) = self.parts.get_mut(internal.component)
+                && part.damageable
+                && part.alive()
+            {
+                part.internal = (part.internal + event.amount * share).min(part.maximum);
+            }
         }
         Some(event)
     }
@@ -265,6 +313,98 @@ mod tests {
         assert_eq!(h.numbers.len(), 2);
         assert_eq!(h.numbers[0].amount, 14.);
         assert_eq!(h.numbers[0].source, Some(1));
+    }
+    fn robot_with(chassis: f32, parts: &[f32]) -> Health {
+        let mut h = Health {
+            parts: vec![PartHealth::new(1000., true)],
+            ..Default::default()
+        };
+        h.parts[0].current = chassis;
+        for current in parts {
+            let mut part = PartHealth::new(400., true);
+            part.current = *current;
+            h.parts.push(part);
+        }
+        h
+    }
+    fn part_at(component: usize, distance: f32) -> InternalPart {
+        InternalPart {
+            component,
+            position: Vec3::X * distance,
+        }
+    }
+    #[test]
+    fn chassis_damage_reaches_internals_as_in_the_original_executable() {
+        // QEMU runs the original 0x44f370, 0x4df200, 0x4e2540 and 0x45f2b0 on these
+        // inputs. The last column is the part HP it leaves (probe.c, INTERNAL rows).
+        for (chassis, hit, distance, before, after) in [
+            (1000., 100., 0., 400., 400.),
+            (500., 100., 0., 400., 350.),
+            (500., 100., 0.5, 400., 375.),
+            (500., 100., 0.75, 400., 387.5),
+            (500., 100., 1., 400., 400.),
+            (500., 100., 2., 400., 400.),
+            (500., 100., 0., 20., 0.),
+        ] {
+            let mut h = robot_with(chassis, &[before]);
+            h.apply_to_chassis(hit, Vec3::ZERO, None, Vec3::ZERO, &[part_at(1, distance)]);
+            assert_eq!(h.parts[0].current, chassis - hit);
+            assert_eq!(
+                h.parts[1].fraction() * 400.,
+                after,
+                "chassis {chassis}, distance {distance}"
+            );
+        }
+    }
+    #[test]
+    fn damaged_parts_keep_at_least_half_their_output_as_in_the_original_executable() {
+        // Original 0x45fa90 (probe.c, EFFECTIVENESS rows).
+        for (current, expected) in [
+            (400., 1.),
+            (300., 0.875),
+            (200., 0.75),
+            (100., 0.625),
+            (0., 0.5),
+        ] {
+            let mut part = PartHealth::new(400., true);
+            part.current = current;
+            assert_eq!(part.effectiveness(), expected);
+        }
+    }
+    #[test]
+    fn chassis_hits_weaken_an_internal_part_without_making_it_easier_to_destroy() {
+        let mut h = robot_with(1000., &[400.]);
+        for _ in 0..99 {
+            h.apply_to_chassis(10., Vec3::ZERO, None, Vec3::ZERO, &[part_at(1, 0.)]);
+        }
+        assert_eq!(h.parts[1].fraction(), 0.);
+        assert_eq!(h.parts[1].effectiveness(), 0.5);
+        assert!(h.operational(1));
+        // A tap must not tear it off: that still takes all 400 HP in direct hits.
+        assert!(!h.apply(1, 5., Vec3::ZERO).unwrap().destroyed);
+        assert!(!h.apply(1, 394., Vec3::ZERO).unwrap().destroyed);
+        assert!(h.apply(1, 5., Vec3::ZERO).unwrap().destroyed);
+        assert!(!h.operational(1));
+    }
+    #[test]
+    fn internal_damage_is_silent_and_skips_protected_or_lost_parts() {
+        let mut h = robot_with(500., &[400., 400., 400.]);
+        h.parts[1].damageable = false;
+        h.parts[2].attached = false;
+        let internals = [part_at(1, 0.), part_at(2, 0.), part_at(9, 0.)];
+        let event = h
+            .apply_to_chassis(100., Vec3::ZERO, Some(3), Vec3::ZERO, &internals)
+            .unwrap();
+        assert_eq!((event.component, event.amount), (0, 100.));
+        assert!(h.parts[1..].iter().all(|p| p.internal == 0.));
+        assert_eq!(h.received, 100.);
+        assert_eq!(h.numbers.len(), 1);
+        assert_eq!(h.numbers[0].amount, 100.);
+        assert!(
+            h.apply_to_chassis(f32::NAN, Vec3::ZERO, None, Vec3::ZERO, &[part_at(3, 0.)])
+                .is_none()
+        );
+        assert_eq!(h.parts[3].internal, 0.);
     }
     #[test]
     fn a_mount_break_keeps_child_hp_and_intact_assembly_connections() {

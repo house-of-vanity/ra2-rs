@@ -303,6 +303,8 @@ impl Pose {
 pub struct Robot {
     pub slot: u8,
     pub hp: Vec<f32>,
+    /// Per part, HP lost to chassis hits. It slows motors, so prediction needs it.
+    pub internal: Vec<f32>,
     pub energy: f32,
     pub air: f32,
     pub motors: Vec<[f32; 4]>,
@@ -371,6 +373,7 @@ impl Frame {
                 || r.slot >= 4
                 || !slots.insert(r.slot)
                 || r.hp.len() > 256
+                || r.internal.len() != r.hp.len()
                 || r.motors.len() > 128
                 || r.commands.len() > 256
                 || r.commands.iter().flatten().any(|n| !n.is_finite())
@@ -378,6 +381,7 @@ impl Frame {
                 || r.numbers.len() > 32
                 || r.hp
                     .iter()
+                    .chain(&r.internal)
                     .chain([&r.energy, &r.air])
                     .any(|n| !n.is_finite() || *n < 0.)
                 || r.motors.iter().flatten().any(|n| !n.is_finite())

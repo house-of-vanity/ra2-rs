@@ -83,6 +83,18 @@ def run():
         materials = re.findall(r"MATERIAL [^\n]+\n([0-9a-f]{8})", output)
         if materials != ["41a00000","41000000","41e00000","00000000","00000000","41a00000"]:
             raise RuntimeError(f"native material responses differ from fixtures: {materials}")
+        # Part HP, then chassis HP, after the original chassis damage handler 0x44f370.
+        internal = re.findall(r"INTERNAL [^\n]+\n([0-9a-f]{8}) \n([0-9a-f]{8})", output)
+        if internal != [
+            ("43c80000", "44610000"), ("43af0000", "43c80000"), ("43bb8000", "43c80000"),
+            ("43c1c000", "43c80000"), ("43c80000", "43c80000"), ("43c80000", "43c80000"),
+            ("43c80000", "43c80000"), ("43848000", "c2c80000"), ("00000000", "43c80000"),
+            ("00000000", "43c80000"),
+        ]:
+            raise RuntimeError(f"native internal damage differs from fixtures: {internal}")
+        effectiveness = re.findall(r"EFFECTIVENESS [^\n]+\n([0-9a-f]{8})", output)
+        if effectiveness != ["3f800000", "3f600000", "3f400000", "3f200000", "3f000000"]:
+            raise RuntimeError(f"native effectiveness differs from fixtures: {effectiveness}")
         print(f"EXE SHA-256: {EXPECTED_SHA256}\n{output}")
 
 

@@ -247,7 +247,7 @@ fn native_wheels_rest_at_visible_tyre_height_without_polygon_colliders() {
     }
 }
 
-fn press_native_keys(app: &mut App, robot: &RobotDefinition, keys: &[i32]) {
+pub(crate) fn press_native_keys(app: &mut App, robot: &RobotDefinition, keys: &[i32]) {
     let samples: Vec<_> = robot
         .controllers
         .iter()

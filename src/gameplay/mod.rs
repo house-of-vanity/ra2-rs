@@ -2,6 +2,8 @@
 pub(crate) mod camera;
 pub(crate) mod damage;
 pub(crate) mod drive;
+#[cfg(test)]
+mod internal_tests;
 pub(crate) mod mass;
 pub(crate) mod numbers;
 pub(crate) mod spawn;

@@ -598,6 +598,7 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
         include_str!("../gameplay/damage.rs"),
         include_str!("../gameplay/spawn.rs"),
         include_str!("../../crates/arena-core/src/mechanism.rs"),
+        include_str!("../../crates/arena-core/src/health.rs"),
     ] {
         physics.update(code.replace("\r\n", "\n").as_bytes());
     }

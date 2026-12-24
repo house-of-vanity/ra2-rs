@@ -78,6 +78,7 @@ pub(crate) fn robot(
 
     garage.damage = damage::State::default();
     garage.damage.health = ra2_formats::health::build(robot, &definitions)?;
+    garage.damage.internals = ra2_formats::health::internals(robot, &assembly, &models);
     garage.damage.shell = Some(super::surface::Shell::new(&models[0].model)?);
     garage.damage.supplies = definitions
         .iter()
