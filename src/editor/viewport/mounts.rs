@@ -137,7 +137,7 @@ mod tests {
     #[test]
     #[ignore = "uses the installed C.R.U.S.H. robot and component models"]
     fn crush_axe_targets_follow_the_extender_and_hammer() {
-        let root = std::path::PathBuf::from(std::env::var_os("RA2_GAME_DIR").unwrap());
+        let root = crate::test_assets::game_dir();
         let robot =
             ra2_formats::bot::decode(&std::fs::read(root.join("Teams/Team0/Bot0.bot")).unwrap())
                 .unwrap();

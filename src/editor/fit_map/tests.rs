@@ -233,7 +233,7 @@ fn concave_base_and_vertical_limits_survive_rasterization() {
 fn crush_board_and_tank_maps_match_workshop_placements() {
     use super::super::viewport::{self, Pick};
     use bevy::ecs::system::RunSystemOnce;
-    let root = std::path::PathBuf::from(std::env::var_os("RA2_GAME_DIR").unwrap());
+    let root = crate::test_assets::game_dir();
     let robot =
         ra2_formats::bot::decode(&std::fs::read(root.join("Teams/Team0/Bot0.bot")).unwrap())
             .unwrap();
@@ -353,6 +353,12 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
     AsyncComputeTaskPool::get_or_init(|| {
         bevy::tasks::TaskPoolBuilder::new().num_threads(2).build()
     });
+    // Ctrl+A installs a suggestion and keeps moving it. Take it out, so that every
+    // search starts from the same robot.
+    let take_out = |editor: &mut Editor| {
+        assert!(editor.document.undo());
+        editor.moving = None;
+    };
     for clear_board_slot in [false, true] {
         if clear_board_slot {
             let index = editor
@@ -393,6 +399,7 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
                     "recommended board vertex {point:?}"
                 );
             }
+            take_out(&mut editor);
             editor.suggestions = None;
         }
         for tank in catalog
@@ -460,6 +467,7 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
                 }
                 continue;
             }
+            take_out(&mut editor);
             placement::checked_candidate(
                 &editor,
                 &catalog,
@@ -475,8 +483,8 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
 #[test]
 #[ignore = "uses original installed game assets"]
 fn measure_crowded_native_robot() {
-    use std::{path::PathBuf, time::Instant};
-    let root = PathBuf::from(std::env::var_os("RA2_GAME_DIR").expect("RA2_GAME_DIR"));
+    use std::time::Instant;
+    let root = crate::test_assets::game_dir();
     let catalog = Catalog::load(&root, &mut Default::default()).unwrap();
     let mut files = Vec::new();
     crate::content::scan(&root.join("AI"), &mut files).unwrap();

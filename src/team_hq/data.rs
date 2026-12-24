@@ -330,7 +330,7 @@ mod tests {
     #[test]
     #[ignore = "requires original native season assets"]
     fn original_season_catalogue_loads_all_events_and_opponents() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2");
+        let root = crate::test_assets::game_dir();
         let raw = std::fs::read(root.join("Events.txt")).unwrap();
         let catalogue = events(&raw).unwrap();
         assert_eq!(catalogue.len(), 25);

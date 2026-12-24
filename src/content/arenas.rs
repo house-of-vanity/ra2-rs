@@ -487,7 +487,7 @@ mod tests {
     #[test]
     #[ignore = "requires installed original game"]
     fn native_arena_catalog_has_all_modes_and_hazard_bindings() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2");
+        let root = crate::test_assets::game_dir();
         let arenas = load(&root).unwrap();
         assert_eq!(arenas.len(), 12);
         for mode in Mode::ALL {

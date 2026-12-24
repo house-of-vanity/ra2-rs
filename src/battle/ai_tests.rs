@@ -9,6 +9,12 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
+fn start_ai(app: &mut App) {
+    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
+    app.init_resource::<crate::multiplayer::Multiplayer>()
+        .add_systems(FixedUpdate, ai::update.before(drive::motors));
+}
+
 #[test]
 #[ignore = "requires original Scout and garage assets (RA2_GAME_DIR)"]
 fn scout_ai_drives_toward_opponent_headlessly() {
@@ -20,7 +26,7 @@ fn scout_ai_drives_toward_opponent_headlessly() {
 fn scout_navigates_from_lower_floor_towards_bridge() {
     let (mut app, _) = native_garage("AI/Team0/Bot0.bot");
     app.update();
-    let root = std::path::PathBuf::from(std::env::var_os("RA2_GAME_DIR").unwrap());
+    let root = crate::test_assets::game_dir();
     let descriptor = crate::content::arenas::load(&root)
         .unwrap()
         .into_iter()
@@ -97,8 +103,7 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
         environment: loaded.entities,
         ..default()
     });
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    start_ai(&mut app);
     let mut best = start.distance(goal);
     let mut highest = start.y;
     for _ in 0..(crate::STEP.recip() as usize * 120) {
@@ -150,8 +155,7 @@ fn check_approach(path: &str, direction: &str, offset: Vec2) {
         robots: vec![opponent, scout],
         ..default()
     });
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    start_ai(&mut app);
 
     let initial_distance = start.translation.distance(target_position);
     let mut closest = initial_distance;
@@ -221,9 +225,7 @@ fn native_ai_robots_approach_and_contact_each_other() {
         let garage = app.world().resource::<Garage>();
         (garage.context, garage.placement.unwrap())
     };
-    let root = std::env::var_os("RA2_GAME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2"));
+    let root = crate::test_assets::game_dir();
     let mut opponent =
         ra2_formats::bot::decode(&std::fs::read(root.join("Teams/Team0/Bot1.bot")).unwrap())
             .unwrap();
@@ -295,9 +297,8 @@ fn native_ai_robots_approach_and_contact_each_other() {
     let mut movement = [0.0_f32; 2];
     let mut contact_ticks = 0;
     let mut attributed_damage = [false; 2];
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
     app.world_mut().resource_mut::<Session>().phase = Phase::Playing;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    start_ai(&mut app);
     for _ in 0..(crate::STEP.recip() as usize * 10) {
         app.update();
         let current = positions(app.world());

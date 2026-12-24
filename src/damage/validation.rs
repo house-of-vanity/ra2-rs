@@ -687,11 +687,7 @@ mod tests {
     #[test]
     #[ignore = "requires a local RA2 installation"]
     fn native_square_extender_styles_use_real_alpha_cutouts() {
-        let root = std::env::var_os("RA2_GAME_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2")
-            });
+        let root = crate::test_assets::game_dir();
         for style in 1..=7 {
             let path = root.join(format!("Components/extender_square/sq_extender{style}.gmf"));
             let model = ra2_formats::ModelImporters::with_ra2()

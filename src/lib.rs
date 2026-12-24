@@ -15,6 +15,8 @@ mod multiplayer;
 mod settings;
 mod shutdown;
 mod team_hq;
+#[cfg(test)]
+mod test_assets;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod touch;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
