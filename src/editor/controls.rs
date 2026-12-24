@@ -14,9 +14,15 @@ use arena_core::{
     *,
 };
 use bevy::prelude::*;
+use ra2_formats::bot_input::BotInput;
 use std::path::{Path, PathBuf};
 
 const ATTACH_ROTATION_STEP: f32 = std::f32::consts::PI / 12.0;
+
+/// W and S, the inputs of a new control.
+pub(super) fn default_inputs() -> [Vec<i32>; 2] {
+    [17, 31].map(|key| BotInput::Key(key).record())
+}
 
 fn new_control(
     editor: &mut Editor,
@@ -42,9 +48,7 @@ fn new_control(
         "new switch" => (2, "New Switch"),
         _ => (4, "New Button"),
     };
-    editor.key_native = [None, None];
-    editor.key_positive = 17;
-    editor.key_negative = 31;
+    editor.control_inputs = default_inputs();
     editor.controller_kind = kind;
     ui.values.insert("control name".into(), label.into());
     editor.dialog = Some(Dialog::Controller {
@@ -304,8 +308,9 @@ pub fn load(editor: &mut Editor, path: &Path) -> Result<(), String> {
     robot.source_version = "1.12".into();
     for controller in &mut robot.controllers {
         for key in &mut controller.keys {
+            // Only the joystick column is new, so the device stays in front.
             if key.len() == 3 {
-                key.insert(0, 0);
+                key.insert(1, 0);
             }
         }
     }
@@ -546,22 +551,16 @@ fn dialog_ok(
                 .get("control name")
                 .cloned()
                 .unwrap_or_else(|| "New Control".into());
-            let positive = editor.key_positive;
-            let negative = editor.key_negative;
-            let native = editor.key_native.clone();
+            let inputs = editor.control_inputs.clone();
             editor.document.edit("Controller", |robot| {
                 let controller = Controller {
                     name: format!("Name: {name}"),
                     position,
                     kind,
-                    keys: if kind == 1 {
-                        vec![
-                            native[0].clone().unwrap_or_else(|| vec![0, 0, positive, 0]),
-                            native[1].clone().unwrap_or_else(|| vec![0, 0, negative, 0]),
-                        ]
-                    } else {
-                        vec![native[0].clone().unwrap_or_else(|| vec![0, 0, positive, 0])]
-                    },
+                    keys: inputs
+                        .into_iter()
+                        .take(if kind == 1 { 2 } else { 1 })
+                        .collect(),
                 };
                 if let Some(old) = robot
                     .controllers
@@ -709,6 +708,7 @@ fn activate(
         return Ok(());
     }
     if name == "ok button" {
+        editor.capture_key = None;
         return dialog_ok(editor, ui, catalog, nav);
     }
     if name == "cancel button" || name == "close button" {
@@ -811,19 +811,10 @@ fn activate(
                 .find(|c| c.position == position)
         {
             let c = c.clone();
-            editor.key_native = [c.keys.first().cloned(), c.keys.get(1).cloned()];
-            editor.key_positive = c
-                .keys
-                .first()
-                .and_then(|k| k.get(k.len().saturating_sub(2)))
-                .copied()
-                .unwrap_or(17);
-            editor.key_negative = c
-                .keys
-                .get(1)
-                .and_then(|k| k.get(k.len().saturating_sub(2)))
-                .copied()
-                .unwrap_or(31);
+            editor.control_inputs = default_inputs();
+            for (input, record) in editor.control_inputs.iter_mut().zip(c.keys) {
+                *input = record;
+            }
             ui.values.insert(
                 "control name".into(),
                 c.name.trim_start_matches("Name: ").into(),
@@ -1458,18 +1449,15 @@ pub(super) fn input(
         }
     }
     if let Some(index) = editor.capture_key {
-        for key in keys.get_just_pressed() {
-            if let Some(code) = dik(*key) {
-                if index == 0 {
-                    editor.key_positive = code;
-                } else {
-                    editor.key_negative = code;
-                }
-                editor.key_native[index] = None;
-                editor.capture_key = None;
-                editor.ui_revision += 1;
-                break;
-            }
+        if let Some(input) = keys
+            .get_just_pressed()
+            .find_map(|key| dik(*key))
+            .map(BotInput::Key)
+            .or_else(crate::gamepad::just_pressed)
+        {
+            editor.control_inputs[index] = input.record();
+            editor.capture_key = None;
+            editor.ui_revision += 1;
         }
     } else if ui.focused.is_empty() {
         let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
@@ -1960,7 +1948,7 @@ pub(super) fn input(
     }
 }
 
-/// Native keyboard slots are shared by the garage and Wiring action preview.
+/// Native input slots are shared by the garage, battles, the network and Wiring action preview.
 pub fn samples(
     robot: &arena_core::robot::RobotDefinition,
     keys: &ButtonInput<KeyCode>,
@@ -1972,17 +1960,16 @@ pub fn samples(
         .map(|c| {
             c.keys
                 .iter()
-                .map(|native| {
-                    let code = native
-                        .get(native.len().saturating_sub(2))
-                        .copied()
-                        .unwrap_or(-1);
-                    if !(enabled && native.first() == Some(&0)) {
-                        return 0.0;
-                    }
+                .map(|native| match BotInput::parse(native).filter(|_| enabled) {
                     // A key is the discrete case of an analog input; both feed the same slot.
-                    f32::from(keys.get_pressed().any(|k| dik(*k) == Some(code)))
-                        .max(crate::touch::analog(code))
+                    Some(BotInput::Key(code)) => {
+                        f32::from(keys.get_pressed().any(|k| dik(*k) == Some(code)))
+                            .max(crate::touch::analog(code))
+                    }
+                    Some(BotInput::Joystick { device, code }) => {
+                        crate::gamepad::level(device, code)
+                    }
+                    None => 0.0,
                 })
                 .collect()
         })
@@ -2251,6 +2238,30 @@ mod slot_tests {
         assert_eq!(robot.controllers[0].position, [1, 0]);
         assert_eq!(robot.controllers[1].position, [0, 0]);
         assert_eq!(robot.bindings[0].controller, [1, 0]);
+    }
+
+    #[test]
+    fn an_old_bot_keeps_its_joystick_inputs() {
+        let mut old = arena_core::editor::Workshop::new().robot;
+        old.chassis.bottom = chassis::rectangle(600., 600.);
+        old.chassis.top = old.chassis.bottom.clone();
+        chassis::rebuild(&mut old.chassis).unwrap();
+        old.source_version = "1.08".into();
+        old.controllers.push(Controller {
+            name: "Name: Test".into(),
+            position: [0, 0],
+            kind: 1,
+            keys: vec![vec![1, 16, 0], vec![0, 57, 0]],
+        });
+        let path = std::env::temp_dir().join(format!("ra2-old-{}.bot", std::process::id()));
+        std::fs::write(&path, ra2_formats::bot::encode(&old).unwrap()).unwrap();
+        let mut editor = Editor::default();
+        load(&mut editor, &path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            editor.document.robot.controllers[0].keys,
+            [[1, 0, 16, 0], [0, 0, 57, 0]]
+        );
     }
 
     #[test]

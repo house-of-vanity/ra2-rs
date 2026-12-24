@@ -10,7 +10,7 @@ from urllib.request import urlopen
 
 import playtest
 
-DEPENDENCIES = ('alsa-lib', 'wayland', 'libxkbcommon', 'libx11', 'libxcursor',
+DEPENDENCIES = ('alsa-lib', 'systemd-libs', 'wayland', 'libxkbcommon', 'libx11', 'libxcursor',
                 'libxi', 'libxrandr', 'vulkan-icd-loader', 'glibc', 'gcc-libs', 'python')
 
 

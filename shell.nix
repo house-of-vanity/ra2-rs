@@ -1,7 +1,7 @@
 { pkgs ? import <nixpkgs> {} }:
 let
   libraries = with pkgs; [
-    vulkan-loader wayland libxkbcommon alsa-lib
+    vulkan-loader wayland libxkbcommon alsa-lib udev
     libx11 libxcursor libxi libxrandr
   ];
 in pkgs.mkShell {

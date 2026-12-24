@@ -24,7 +24,7 @@ case "$platform" in
     target=x86_64-unknown-linux-gnu
     apt-get update -q
     apt-get install -y --no-install-recommends build-essential pkg-config curl ca-certificates \
-      libasound2-dev libwayland-dev libxkbcommon-dev
+      libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
     curl --fail --silent --show-error --location --retry 3 https://sh.rustup.rs -o /tmp/ra2-rustup.sh
     sh /tmp/ra2-rustup.sh -y --profile minimal --default-toolchain "$toolchain"
     export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"

@@ -49,7 +49,7 @@ ron.workspace = true
 crate-type = ["lib"]
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-bevy = { workspace = true, features = ["wayland", "x11", "system_clipboard"] }
+bevy = { workspace = true, features = ["wayland", "x11", "system_clipboard", "bevy_gilrs"] }
 # The parallel solver synchronises worker threads with futexes, which dominates a phone's step time.
 bevy_rapier3d = { workspace = true, features = ["parallel"] }
 

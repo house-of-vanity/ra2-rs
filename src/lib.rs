@@ -7,6 +7,7 @@ mod destruction;
 mod editor;
 mod exhibition;
 mod frontend;
+mod gamepad;
 mod gameplay;
 mod garage;
 mod launch;
@@ -149,6 +150,7 @@ pub fn run(options: Options) {
         battle::BattlePlugin,
         multiplayer::MultiplayerPlugin,
         exhibition::ExhibitionPlugin,
+        gamepad::GamepadPlugin,
     ));
     // Demo: touch is translated into the existing mouse commands (Android only for now).
     #[cfg(target_os = "android")]

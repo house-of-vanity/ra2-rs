@@ -5,6 +5,7 @@ mod ascii;
 pub mod assembly;
 mod binary;
 pub mod bot;
+pub mod bot_input;
 mod bot_write;
 pub mod components;
 pub mod gib;
