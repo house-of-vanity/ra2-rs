@@ -31,7 +31,7 @@ use bevy_rapier3d::prelude::*;
 
 const STEP: f64 = 1.0 / 120.0;
 
-#[derive(Resource, Clone)]
+#[derive(Resource, Clone, Default)]
 pub struct Options {
     pub smoke_test: bool,
     pub config: std::path::PathBuf,

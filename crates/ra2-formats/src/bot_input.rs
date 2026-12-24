@@ -18,6 +18,9 @@ pub enum BotInput {
 }
 
 impl BotInput {
+    /// A field that the player left empty, saved as `0 0 0 0`.
+    pub const EMPTY: Self = Self::Key(0);
+
     /// `None` for unknown devices and inputs. Such records are kept but never fire.
     pub fn parse(record: &[i32]) -> Option<Self> {
         let (kind, device, code) = match *record {

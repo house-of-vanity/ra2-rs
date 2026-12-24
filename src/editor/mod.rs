@@ -163,7 +163,7 @@ impl Default for Editor {
             ui_revision: 0,
             exit_after_save: false,
             controller_kind: 1,
-            control_inputs: controls::default_inputs(),
+            control_inputs: controls::empty_inputs(),
             capture_key: None,
             active_point: None,
             draw_style: 0,
