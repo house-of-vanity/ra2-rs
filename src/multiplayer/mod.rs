@@ -645,7 +645,7 @@ fn poll(
     mut art: ResMut<legacy_ui::assets::LegacyAssets>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
-    if s.network && keys.just_pressed(KeyCode::F4) {
+    if s.network && keys.just_pressed(KeyCode::F8) {
         net.diagnostics = !net.diagnostics;
     }
     if !options.multiplayer_check && nav.page == Page::Multiplayer && net.service.is_none() {

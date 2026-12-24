@@ -16,6 +16,11 @@ impl Mode {
     }
 }
 
+/// The point on a robot that every camera looks at.
+pub(crate) fn focus(robot: &Transform) -> Vec3 {
+    robot.translation + Vec3::Y * 0.45
+}
+
 pub(crate) struct Frame {
     pub focus: Vec3,
     pub yaw: f32,
@@ -61,6 +66,11 @@ impl Rig {
         };
         self.follow = None;
     }
+    /// Return from an arena camera to the manual orbit.
+    pub fn select_player(&mut self) {
+        self.mode = Mode::Player;
+        self.follow = None;
+    }
     pub fn orbit(&mut self, delta: Vec2) {
         if self.mode == Mode::Player {
             self.yaw -= delta.x * 0.008;
@@ -84,7 +94,7 @@ impl Rig {
         } else {
             self.follow.map_or(0., |(_, yaw)| yaw)
         };
-        let focus = robot.translation + Vec3::Y * 0.45;
+        let focus = focus(robot);
         if self.mode == Mode::Player {
             return Frame {
                 focus,

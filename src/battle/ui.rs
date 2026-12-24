@@ -124,15 +124,9 @@ pub(crate) fn bind(
         "time".into(),
         format!("{}:{:02}", seconds / 60, seconds % 60),
     );
-    state.values.insert(
-        "camera textbox".into(),
-        if matches!(s.phase, Phase::Introduction(_)) {
-            "Arena Introduction"
-        } else {
-            s.follow.mode.label()
-        }
-        .into(),
-    );
+    state
+        .values
+        .insert("camera textbox".into(), super::camera::label(&s).into());
     for slot in 0..4 {
         state.visibility.insert(
             format!("player{} status", slot + 1),
