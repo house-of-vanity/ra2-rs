@@ -79,6 +79,7 @@ pub(super) fn setup(
 pub(super) fn update(
     session: Res<Session>,
     nav: Res<Navigation>,
+    settings: Res<crate::settings::EngineSettings>,
     frames: Option<Res<Frames>>,
     camera: Query<&Transform, (With<MatchCamera>, Without<Marker>)>,
     bodies: Query<(&Transform, &Collider), (With<RobotBody>, Without<Marker>)>,
@@ -93,7 +94,8 @@ pub(super) fn update(
     for (marker, mut pose, mut visible, mut material) in &mut markers {
         let slot = marker.0;
         let seconds = session.immobility_countdown[slot] as usize;
-        if nav.page != Page::Match
+        if !settings.status_messages
+            || nav.page != Page::Match
             || session.phase != Phase::Playing
             || (seconds == 0 && !session.counted_out[slot])
         {
@@ -170,6 +172,7 @@ mod tests {
             ..default()
         })
         .insert_resource(Frames(vec![default(); 11]))
+        .init_resource::<crate::settings::EngineSettings>()
         .insert_resource(Navigation {
             page: Page::Match,
             back: Page::Main,
@@ -195,6 +198,13 @@ mod tests {
         let pose = app.world().get::<Transform>(marker).unwrap();
         assert_eq!(pose.translation.x, 3.);
         assert_eq!(pose.rotation, rotation);
+        for (enabled, expected) in [(false, Visibility::Hidden), (true, Visibility::Visible)] {
+            app.world_mut()
+                .resource_mut::<crate::settings::EngineSettings>()
+                .status_messages = enabled;
+            app.update();
+            assert_eq!(app.world().get::<Visibility>(marker), Some(&expected));
+        }
         app.world_mut()
             .resource_mut::<Session>()
             .immobility_countdown[1] = 0;

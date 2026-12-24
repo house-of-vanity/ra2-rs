@@ -100,8 +100,8 @@ pub(super) fn input(
                     "settings/vsync/on" => draft.0.vsync = true,
                     "settings/shadows/off" => draft.0.shadows = false,
                     "settings/shadows/on" => draft.0.shadows = true,
-                    "settings/diagnostics/off" => draft.0.diagnostics = false,
-                    "settings/diagnostics/on" => draft.0.diagnostics = true,
+                    "settings/status_messages/off" => draft.0.status_messages = false,
+                    "settings/status_messages/on" => draft.0.status_messages = true,
                     _ => {
                         if let Some(choice) = name
                             .strip_prefix("choice:")
@@ -238,7 +238,12 @@ pub(super) fn build(
         for (key, caption, enabled, y) in [
             ("vsync", "VSync", settings.vsync, 67.),
             ("shadows", "Shadows", settings.shadows, 119.),
-            ("diagnostics", "Status Messages", settings.diagnostics, 145.),
+            (
+                "status_messages",
+                "Status Messages",
+                settings.status_messages,
+                145.,
+            ),
         ] {
             children.push(controls.label("", caption, 4., y + 13.));
             for (suffix, label, x, checked) in
@@ -349,6 +354,7 @@ mod tests {
         assert_eq!(*app.world().resource::<EngineSettings>(), saved);
         app.world_mut().resource_mut::<Navigation>().page = Page::Settings;
         click(&mut app, "choice:settings/msaa:3");
+        click(&mut app, "settings/status_messages/off");
         app.world_mut()
             .resource_mut::<legacy_ui::Events>()
             .0
@@ -359,6 +365,7 @@ mod tests {
         app.update();
         let draft = app.world().resource::<Draft>().0.clone();
         assert_eq!(draft.msaa, 8);
+        assert!(!draft.status_messages);
         assert_eq!(
             draft.music_volume,
             crate::settings::volume_gain_percent(50.)

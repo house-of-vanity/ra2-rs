@@ -74,7 +74,8 @@ pub(crate) fn bind(
     mut state: ResMut<State>,
     assets: Res<LegacyAssets>,
     poses: Query<&Transform, With<RobotBody>>,
-    mut last: Local<Option<(Page, u64)>>,
+    settings: Res<crate::settings::EngineSettings>,
+    mut last: Local<Option<(Page, u64, bool)>>,
     network: Res<crate::multiplayer::Multiplayer>,
 ) {
     let page = if nav.page == Page::Settings {
@@ -86,14 +87,15 @@ pub(crate) fn bind(
         *last = None;
         return;
     }
-    if *last == Some((page, s.revision)) {
+    let current = Some((page, s.revision, settings.status_messages));
+    if *last == current {
         return;
     }
-    if last.as_ref().is_none_or(|(p, _)| *p != page) {
+    if last.as_ref().is_none_or(|(p, ..)| *p != page) {
         state.focused.clear();
         state.popup = None;
     }
-    *last = Some((page, s.revision));
+    *last = current;
     state.rebuild();
     state.root = assets.widget("common/gamewindow.gib").ok();
     for key in ["chat group", "chat displaybox"] {
@@ -136,7 +138,7 @@ pub(crate) fn bind(
     for slot in 0..4 {
         state.visibility.insert(
             format!("player{} status", slot + 1),
-            s.robots.iter().any(|r| r.id as usize == slot + 1),
+            settings.status_messages && s.robots.iter().any(|r| r.id as usize == slot + 1),
         );
     }
     for robot in &s.robots {
@@ -248,5 +250,43 @@ pub(crate) fn bind(
         }
         visible(&mut dialog, "ok button", true);
         state.dialogs.push(Arc::new(dialog));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_messages_option_hides_status_bars_and_keeps_the_timer() {
+        let mut app = App::new();
+        app.insert_resource(Session {
+            robots: [1, 2]
+                .map(|id| RobotInstance::new(id, Entity::PLACEHOLDER, default()))
+                .into(),
+            phase: Phase::Playing,
+            ..default()
+        })
+        .insert_resource(Navigation {
+            page: Page::Match,
+            back: Page::Main,
+        })
+        .init_resource::<LegacyAssets>()
+        .init_resource::<State>()
+        .init_resource::<crate::settings::EngineSettings>()
+        .init_resource::<crate::multiplayer::Multiplayer>()
+        .add_systems(Update, bind);
+        // The match itself does not change, so the option alone must redraw the HUD.
+        for enabled in [true, false, true] {
+            app.world_mut()
+                .resource_mut::<crate::settings::EngineSettings>()
+                .status_messages = enabled;
+            app.update();
+            let visible = &app.world().resource::<State>().visibility;
+            assert_eq!(visible["player1 status"], enabled);
+            assert_eq!(visible["player2 status"], enabled);
+            assert!(!visible["player3 status"]);
+            assert!(visible["time group"]);
+        }
     }
 }
