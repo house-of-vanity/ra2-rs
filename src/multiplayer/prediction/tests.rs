@@ -4,9 +4,7 @@ use crate::garage::Garage;
 use arena_net::{codec::Message, native_input::CommandBuffer, transport::*};
 use arena_net_io::LinkEndpoint;
 pub(super) fn source(name: &str) -> (Blueprint, Frame) {
-    let root = std::env::var_os("RA2_GAME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2"));
+    let root = crate::test_assets::game_dir();
     let library = crate::content::robots::load(&root).unwrap();
     let entry = library
         .iter()

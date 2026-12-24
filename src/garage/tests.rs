@@ -1,11 +1,9 @@
 use super::*;
 use arena_core::robot::RobotDefinition;
 use bevy::time::TimeUpdateStrategy;
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
-    let root = std::env::var_os("RA2_GAME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2"));
+    let root = crate::test_assets::game_dir();
     let catalog = crate::editor::catalog::Catalog::load(
         &root,
         &mut legacy_ui::assets::LegacyAssets::default(),
@@ -108,7 +106,7 @@ pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
 #[test]
 #[ignore = "requires original wheel definitions and models"]
 fn native_wheel_contacts_are_smooth_for_every_wheel_variant() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2");
+    let root = crate::test_assets::game_dir();
     let catalog = crate::editor::catalog::Catalog::load(
         &root,
         &mut legacy_ui::assets::LegacyAssets::default(),
@@ -1268,9 +1266,19 @@ fn anusai_new_robot_accelerates_without_flipping_in_place() {
 }
 
 #[test]
+#[ignore = "requires native garage walls/floor and Scout"]
+fn driven_robot_takes_damage_against_original_shared_wall_floor_mesh() {
+    check_driven_wall_damage(&[("AI/Team0/Bot0.bot", 31)]);
+}
+
+#[test]
 #[ignore = "requires native garage walls/floor and ANUSAI robot"]
-fn driven_robots_take_damage_against_original_shared_wall_floor_mesh() {
-    for (file, key) in [("Teams/Team0/Bot0.bot", 31), ("Teams/Team1/Bot1.bot", 17)] {
+fn anusai_driven_robot_takes_damage_against_original_shared_wall_floor_mesh() {
+    check_driven_wall_damage(&[("Teams/Team1/Bot1.bot", 17)]);
+}
+
+fn check_driven_wall_damage(robots: &[(&str, i32)]) {
+    for &(file, key) in robots {
         let (mut app, robot) = native_garage(file);
         for _ in 0..240 {
             app.update();
@@ -1374,9 +1382,19 @@ fn driven_robots_take_damage_against_original_shared_wall_floor_mesh() {
 }
 
 #[test]
-#[ignore = "requires original garage and stock/user robot files"]
+#[ignore = "requires original garage and stock robot files"]
 fn garage_wall_damage_speed_sweep() {
-    for file in ["Teams/Team0/Bot0.bot", "Teams/Team1/Bot1.bot"] {
+    check_wall_damage_speeds(&["Teams/Team0/Bot0.bot"]);
+}
+
+#[test]
+#[ignore = "requires original garage and ANUSAI robot"]
+fn anusai_garage_wall_damage_speed_sweep() {
+    check_wall_damage_speeds(&["Teams/Team1/Bot1.bot"]);
+}
+
+fn check_wall_damage_speeds(files: &[&str]) {
+    for file in files {
         for speed in [2., 5., 10., 20., 30.] {
             let (mut app, robot) = native_garage(file);
             for _ in 0..240 {
@@ -1886,7 +1904,7 @@ fn wheel_rotation_matches_travel_in_reverse_and_tank_turns() {
 
 #[test]
 #[ignore = "requires user's native TEST_BOT; read only"]
-fn piston_spikes_damage_afk_hull_without_taxing_attacker_hull() {
+fn anusai_piston_spikes_damage_afk_hull_without_taxing_attacker_hull() {
     use bevy::ecs::system::RunSystemOnce;
     let (mut app, robot) = native_garage("Teams/Team1/Bot0.bot");
     let saved = ra2_formats::bot::encode(&robot).unwrap();
@@ -2113,7 +2131,7 @@ fn crush_hammer_contact_does_not_mirror_hp_into_the_tool() {
         let g = app.world().resource::<Garage>();
         (g.context, g.placement.unwrap(), g.bodies[0])
     };
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2/Teams/Team0/Bot1.bot");
+    let path = crate::test_assets::game_dir().join("Teams/Team0/Bot1.bot");
     let target = ra2_formats::bot::decode(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(target.name.to_ascii_lowercase(), "sting ray");
     placement.translation.x += 8.;

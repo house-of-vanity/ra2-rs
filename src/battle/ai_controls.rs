@@ -619,7 +619,7 @@ mod tests {
                 index.insert(normalize(&relative.to_string_lossy()), path.to_owned());
             }
         }
-        let root = PathBuf::from(std::env::var_os("RA2_GAME_DIR").expect("set RA2_GAME_DIR"));
+        let root = crate::test_assets::game_dir();
         let mut index = BTreeMap::new();
         scan(&root, &mut index, &root);
         let catalog =

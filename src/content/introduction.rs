@@ -233,7 +233,7 @@ impl Timeline {
 mod tests {
     #[test]
     fn all_native_intros_keep_conditional_shots_cues_and_timing() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2");
+        let root = crate::test_assets::game_dir();
         if !root.exists() {
             return;
         }

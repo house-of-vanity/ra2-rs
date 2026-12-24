@@ -284,7 +284,7 @@ mod pose_tests {
     #[test]
     #[ignore = "requires the original robot corpus"]
     fn original_editor_pose_matches_demo_for_entire_robot_corpus() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2");
+        let root = crate::test_assets::game_dir();
         let catalog = Catalog::load(&root, &mut LegacyAssets::default()).unwrap();
         let mut files = vec![];
         crate::content::scan(&root, &mut files).unwrap();

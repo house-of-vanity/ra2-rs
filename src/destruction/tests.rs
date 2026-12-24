@@ -2,27 +2,21 @@ use super::*;
 #[test]
 #[ignore = "Requires original Robot Arena 2 game data"]
 fn scout_armour_hammer_and_cut() {
-    let content =
-        Content::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2"))
-            .unwrap();
+    let content = Content::load(&crate::test_assets::game_dir()).unwrap();
     check(&content).unwrap();
 }
 
 #[test]
 #[ignore = "Requires original Robot Arena 2 game data"]
 fn scout_all_mesh_and_fem_presets_settle() {
-    let content =
-        Content::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2"))
-            .unwrap();
+    let content = Content::load(&crate::test_assets::game_dir()).unwrap();
     check_presets(&content).unwrap();
 }
 
 #[test]
 #[ignore = "Requires original Robot Arena 2 game data"]
 fn local_saw_strokes_keep_real_fragments_and_native_paint() {
-    let content =
-        Content::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2"))
-            .unwrap();
+    let content = Content::load(&crate::test_assets::game_dir()).unwrap();
     let mut lab = build_physics(&content, 2, true, 4).unwrap();
     for _ in 0..90 {
         lab.step(1.0 / 60.0, 4);

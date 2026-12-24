@@ -65,7 +65,7 @@ mod tests {
         use arena_core::health::PartHealth;
         use bevy::prelude::*;
 
-        let root = std::path::PathBuf::from(std::env::var_os("RA2_GAME_DIR").unwrap());
+        let root = crate::test_assets::game_dir();
         let doc = ra2_formats::bot::decode(&std::fs::read(root.join("AI/Team0/Bot0.bot")).unwrap())
             .unwrap();
         let mut app = App::new();

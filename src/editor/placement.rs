@@ -957,11 +957,7 @@ mod tests {
     fn original_mounts_place_and_roundtrip_in_native_bot() {
         use crate::legacy_ui::assets::LegacyAssets;
         use ra2_formats::assembly::{ResolvedComponent, assemble};
-        let root = std::env::var_os("RA2_GAME_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2")
-            });
+        let root = crate::test_assets::game_dir();
         let catalog = Catalog::load(&root, &mut LegacyAssets::default()).unwrap();
         let mut editor = Editor::default();
         editor.document.robot.chassis.bottom = vec![

@@ -829,7 +829,7 @@ mod tests {
     #[test]
     #[ignore = "requires the original UI and BOT assets"]
     fn original_hq_edits_native_teams_and_robot_slots_without_losing_saved_state() {
-        let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2");
+        let original = crate::test_assets::game_dir();
         let root = std::env::temp_dir().join(format!("ra2-hq-crud-{}", std::process::id()));
         std::fs::create_dir_all(root.join("Teams")).unwrap();
         let source_bytes = std::fs::read(original.join("Teams/Teams.txt")).unwrap();

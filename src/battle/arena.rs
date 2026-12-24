@@ -596,11 +596,7 @@ mod tests {
     fn native_ai_obstacle_geometry() {
         use std::time::Instant;
 
-        let root = std::env::var_os("RA2_GAME_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2")
-            });
+        let root = crate::test_assets::game_dir();
         let arenas = crate::content::arenas::load(&root)
             .unwrap_or_else(|e| panic!("Cannot load {}: {e}; set RA2_GAME_DIR", root.display()));
         let mut files = vec![];
@@ -748,7 +744,7 @@ mod tests {
     #[test]
     #[ignore = "requires installed original game"]
     fn all_native_arenas_support_four_robots_and_clean_up() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2");
+        let root = crate::test_assets::game_dir();
         let arenas = crate::content::arenas::load(&root).unwrap();
         let mut files = vec![];
         crate::content::scan(&root.join("Arenas"), &mut files).unwrap();
