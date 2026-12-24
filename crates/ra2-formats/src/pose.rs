@@ -18,6 +18,42 @@ pub struct FrozenRobot {
     pub models: Vec<ResolvedComponent>,
 }
 
+/// Some fan exporters write the display and collision meshes in their body's own
+/// coordinates but keep the editor's node transforms. Applying those again moves the
+/// part and pulls the two meshes apart, so drop them (seen in the Hypno-Disc parts).
+fn drop_baked_transforms(model: &Model, body: &Body) -> Option<Model> {
+    let moved = |m: Mat4| !m.abs_diff_eq(Mat4::IDENTITY, 0.00001);
+    let [display, proxy] = [&body.name, &body.proxy].map(|name| model.object(name));
+    let (display, proxy) = (display?, proxy?);
+    if model.objects.len() != 2
+        || model.all_bodies().len() != 1
+        || moved(body.transform)
+        || !moved(display.transform)
+        || !moved(proxy.transform)
+        || display.transform.abs_diff_eq(proxy.transform, 0.00001)
+        || !raw_meshes_overlap(display, proxy)
+    {
+        return None;
+    }
+    let mut result = model.clone();
+    for object in &mut result.objects {
+        object.transform = Mat4::IDENTITY;
+    }
+    Some(result)
+}
+
+fn raw_meshes_overlap(a: &Object, b: &Object) -> bool {
+    let bounds = |o: &Object| {
+        o.vertices
+            .iter()
+            .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(min, max), &p| {
+                (min.min(p), max.max(p))
+            })
+    };
+    let ((a_min, a_max), (b_min, b_max)) = (bounds(a), bounds(b));
+    a_min.max(b_min).cmplt(a_max.min(b_max)).all()
+}
+
 /// Convert display/proxy geometry into the master body's rigid frame. Native
 /// component geometry is attached to that body; its export TM is not a second
 /// body rotation. Attachment records already describe connector-local frames.
@@ -46,7 +82,7 @@ pub fn bind_model(model: &Model, definition: &ComponentDefinition) -> Option<Mod
     let (_, rotation, translation) = master.transform.to_scale_rotation_translation();
     let frame = Mat4::from_rotation_translation(rotation.normalize(), translation);
     if frame.abs_diff_eq(Mat4::IDENTITY, 0.00001) {
-        return None;
+        return drop_baked_transforms(model, master);
     }
     let inverse = frame.inverse();
     let mut result = model.clone();
@@ -346,6 +382,20 @@ mod tests {
         );
         assert_eq!(model.objects[0].transform, frame);
         assert!(bind_model(&posed, &ComponentDefinition::parse("master=master")).is_none());
+
+        let mut baked = model.clone();
+        baked.bodies[0].transform = Mat4::IDENTITY;
+        for mesh in &mut baked.objects {
+            mesh.vertices.push(Vec3::Z);
+        }
+        baked.objects[0].transform = Mat4::from_scale(Vec3::splat(0.55));
+        baked.objects[1].transform = Mat4::from_scale(Vec3::splat(1.17));
+        let bound = bind_model(&baked, &ComponentDefinition::parse("")).unwrap();
+        assert_eq!(bound.bounds(), Some((Vec3::ZERO, Vec3::ONE)));
+        assert!(bind_model(&bound, &ComponentDefinition::parse("")).is_none());
+
+        baked.objects[1].transform = baked.objects[0].transform;
+        assert!(bind_model(&baked, &ComponentDefinition::parse("")).is_none());
 
         // A stretched export must keep both its actual dimensions and sockets.
         let mut stretched = model.clone();

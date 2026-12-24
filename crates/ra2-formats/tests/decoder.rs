@@ -194,6 +194,36 @@ fn every_truncated_prefix_fails_without_panicking() {
 }
 
 #[test]
+fn swapped_and_inverted_fan_normals_are_turned_to_match_the_triangle() {
+    let floats = |points: &[Vec3]| -> Vec<u8> {
+        points
+            .iter()
+            .flat_map(|p| p.to_array())
+            .flat_map(f32::to_le_bytes)
+            .collect()
+    };
+    let mut bytes = fixture();
+    let mut replace = |from: &[Vec3], to: &[Vec3]| {
+        let from = floats(from);
+        let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+        bytes[at..at + from.len()].copy_from_slice(&floats(to));
+    };
+    let slope = Vec3::new(0., 0.2, 1.);
+    replace(
+        &[Vec3::ZERO, Vec3::X, Vec3::Z],
+        &[Vec3::ZERO, Vec3::X, slope],
+    );
+    // The triangle faces (0, 1, -0.2). Written with Y and Z swapped, corners inwards.
+    let face = Vec3::new(0., -0.2, 1.).normalize();
+    replace(&[Vec3::Y; 4], &[face, -face, -face, -face]);
+    let object = &GmfDecoder.decode(&bytes).unwrap().model.objects[0];
+    let expected = Vec3::new(0., 1., 0.2).normalize(); // the decoder mirrors Z
+    for normal in object.faces[0].normals {
+        assert!(normal.abs_diff_eq(expected, 1e-5), "{normal}");
+    }
+}
+
+#[test]
 fn rejects_oversized_counts_and_nonfinite_positions() {
     let mut bytes = fixture();
     let signature = [16u32.to_le_bytes(), 4u32.to_le_bytes()].concat();
