@@ -95,6 +95,13 @@ pub struct RobotDefinition {
     pub default_paint: i32,
 }
 
+impl RobotDefinition {
+    /// Whether any control reaches this component.
+    pub fn wired(&self, component: usize) -> bool {
+        self.bindings.iter().any(|b| b.component == component)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AssemblyPart {
     pub component: usize,
