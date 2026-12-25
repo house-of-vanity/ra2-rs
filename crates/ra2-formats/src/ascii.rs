@@ -1,7 +1,7 @@
 //! ASCII GMA v3 decoder. Local geometry and absolute model transforms remain separate.
 use std::collections::BTreeMap;
 
-use crate::{geometry, properties, right_handed};
+use crate::{geometry, has_file, properties, right_handed};
 use arena_core::*;
 
 #[derive(Debug)]
@@ -119,26 +119,23 @@ fn materials(node: Option<&Node>) -> BTreeMap<usize, Material> {
             let color =
                 u32::from_str_radix(n.value("*MATERIAL_DIFFUSE").trim_start_matches("0x"), 16)
                     .unwrap_or(0xcccccc);
-            let texture = n
-                .child("*TEXTURE_LIST")
-                .and_then(|list| {
-                    list.children
-                        .iter()
-                        .find(|n| n.child("*MAP_DIFFUSE").is_some())
-                })
-                .map(|t| Texture {
-                    file: t.value("*BITMAP").to_string(),
-                    scale: Vec2::new(
-                        t.number("*UVW_U_TILING", 1.0),
-                        t.number("*UVW_V_TILING", 1.0),
-                    ),
-                    rotation: t.number("*UVW_ANGLE", 0.0),
-                    channel: t.number("*BITMAP_MAP_CHANNEL", 1.0) as u32,
-                    offset: Vec2::new(
-                        t.number("*UVW_U_OFFSET", 0.0),
-                        t.number("*UVW_V_OFFSET", 0.0),
-                    ),
-                });
+            let texture = |slot| {
+                n.child("*TEXTURE_LIST")
+                    .and_then(|list| list.children.iter().find(|t| t.child(slot).is_some()))
+                    .map(|t| Texture {
+                        file: t.value("*BITMAP").to_string(),
+                        scale: Vec2::new(
+                            t.number("*UVW_U_TILING", 1.0),
+                            t.number("*UVW_V_TILING", 1.0),
+                        ),
+                        rotation: t.number("*UVW_ANGLE", 0.0),
+                        channel: t.number("*BITMAP_MAP_CHANNEL", 1.0) as u32,
+                        offset: Vec2::new(
+                            t.number("*UVW_U_OFFSET", 0.0),
+                            t.number("*UVW_V_OFFSET", 0.0),
+                        ),
+                    })
+            };
             (
                 n.number("*MATERIAL_REF_NO", 0.0) as usize,
                 Material {
@@ -149,7 +146,8 @@ fn materials(node: Option<&Node>) -> BTreeMap<usize, Material> {
                         ((color >> 16) & 255) as f32 / 255.0,
                     ],
                     alpha: 1.0 - n.number("*MATERIAL_TRANSPARENCY", 0.0).clamp(0.0, 1.0),
-                    texture,
+                    texture: texture("*MAP_DIFFUSE"),
+                    light_map: texture("*MAP_SELFILLUM").filter(has_file),
                     opacity_texture: n
                         .child("*TEXTURE_LIST")
                         .and_then(|l| {
@@ -317,6 +315,34 @@ fn object(node: &Node) -> Result<Option<Object>, String> {
         }
         uv_channels.insert(id, UvChannel { vertices, faces });
     }
+    let mut colors = None;
+    if let Some(list) = mesh.child("*MESH_CVERTLIST") {
+        let mut vertices = vec![];
+        for v in &list.children {
+            let data = numbers::<f32>(&v.value)?;
+            if data.len() != 4 || data[0] as usize != vertices.len() {
+                return Err("Invalid vertex color".into());
+            }
+            vertices.push([data[1], data[2], data[3]]);
+        }
+        let mut corners = vec![];
+        for f in mesh
+            .child("*MESH_CFACELIST")
+            .map_or(&[][..], |list| &list.children)
+        {
+            let data = numbers::<usize>(&f.value)?;
+            if data.len() != 4 || data[1..].iter().any(|i| *i >= vertices.len()) {
+                return Err("Invalid vertex color face".into());
+            }
+            corners.push([data[1], data[2], data[3]]);
+        }
+        if !vertices.is_empty() {
+            colors = Some(VertexColors {
+                vertices,
+                faces: corners,
+            });
+        }
+    }
     Ok(Some(Object {
         name: node.value("*NODE_NAME").into(),
         visible: true,
@@ -326,6 +352,7 @@ fn object(node: &Node) -> Result<Option<Object>, String> {
         },
         transform: right_handed(transform),
         uv_channels,
+        colors,
         vertices: positions,
         faces,
         material: mesh.number("*MATERIAL_REF", 0.0).max(0.0) as usize,

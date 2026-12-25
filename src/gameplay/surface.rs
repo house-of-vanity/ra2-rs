@@ -51,6 +51,7 @@ impl Shell {
                 .collect(),
             material,
             uv_channels: default(),
+            colors: None,
         }];
         result
     }

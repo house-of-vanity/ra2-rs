@@ -25,6 +25,8 @@ pub struct Material {
     pub two_sided: bool,
     pub texture: Option<Texture>,
     pub opacity_texture: Option<Texture>,
+    /// Light baked into a texture, usually on its own UV channel.
+    pub light_map: Option<Texture>,
     pub submaterials: BTreeMap<usize, Material>,
 }
 
@@ -42,6 +44,13 @@ pub struct UvChannel {
     pub faces: Vec<[usize; 3]>,
 }
 
+/// Light baked into the mesh. Colors are sRGB and have their own indices, like a UV channel.
+#[derive(Clone, Debug)]
+pub struct VertexColors {
+    pub vertices: Vec<[f32; 3]>,
+    pub faces: Vec<[usize; 3]>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Object {
     pub name: String,
@@ -55,6 +64,7 @@ pub struct Object {
     pub faces: Vec<Face>,
     pub material: usize,
     pub uv_channels: BTreeMap<u32, UvChannel>,
+    pub colors: Option<VertexColors>,
 }
 
 impl Object {
@@ -161,13 +171,17 @@ impl Model {
         fn material_valid(material: &Material) -> bool {
             material.color.iter().all(|v| v.is_finite())
                 && material.alpha.is_finite()
-                && [&material.texture, &material.opacity_texture]
-                    .iter()
-                    .all(|t| {
-                        t.as_ref().is_none_or(|t| {
-                            t.scale.is_finite() && t.offset.is_finite() && t.rotation.is_finite()
-                        })
+                && [
+                    &material.texture,
+                    &material.opacity_texture,
+                    &material.light_map,
+                ]
+                .iter()
+                .all(|t| {
+                    t.as_ref().is_none_or(|t| {
+                        t.scale.is_finite() && t.offset.is_finite() && t.rotation.is_finite()
                     })
+                })
                 && material.submaterials.values().all(material_valid)
         }
         if !self.materials.values().all(material_valid) {
@@ -187,6 +201,17 @@ impl Model {
                 {
                     return Err(format!("Invalid UV channel in {}", object.name));
                 }
+            }
+            if let Some(colors) = &object.colors
+                && (colors.faces.len() != object.faces.len()
+                    || colors.vertices.iter().flatten().any(|v| !v.is_finite())
+                    || colors
+                        .faces
+                        .iter()
+                        .flatten()
+                        .any(|i| *i >= colors.vertices.len()))
+            {
+                return Err(format!("Invalid vertex colors in {}", object.name));
             }
             for face in &object.faces {
                 if face.vertices.iter().any(|i| *i >= object.vertices.len()) {

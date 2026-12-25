@@ -25,6 +25,7 @@ fn model_instances_share_gpu_assets_and_have_visible_transform_roots() {
                 two_sided: false,
                 texture: None,
                 opacity_texture: None,
+                light_map: None,
                 submaterials: BTreeMap::new(),
             },
         )]),
@@ -42,6 +43,7 @@ fn model_instances_share_gpu_assets_and_have_visible_transform_roots() {
             }],
             material: 0,
             uv_channels: BTreeMap::new(),
+            colors: None,
         }],
         ..Default::default()
     };
@@ -117,6 +119,7 @@ fn shared_diffuse_opacity_map_preserves_solid_metal_and_real_holes() {
                 two_sided: false,
                 texture: Some(map.clone()),
                 opacity_texture: Some(map),
+                light_map: None,
                 submaterials: Default::default(),
             },
         )]),

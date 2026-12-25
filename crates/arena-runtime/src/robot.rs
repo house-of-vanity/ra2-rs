@@ -142,6 +142,7 @@ mod tests {
             }],
             material: 0,
             uv_channels: BTreeMap::new(),
+            colors: None,
         };
         let mut sensor = tyre.clone();
         sensor.visible = false;

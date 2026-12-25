@@ -561,6 +561,7 @@ mod tests {
             ],
             material: 0,
             uv_channels: default(),
+            colors: None,
         });
         let mut shell = DentMesh::from_model(&model, 0.35).unwrap();
         let groups = SmoothingGroups::new(&shell);

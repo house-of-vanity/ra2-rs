@@ -75,6 +75,7 @@ mod tests {
             },
             material: 0,
             uv_channels: Default::default(),
+            colors: None,
         }
     }
     #[test]
