@@ -57,10 +57,19 @@ impl CfzArchive {
             return Err("Expected CFL3 archive".into());
         }
         let directory = u32_at(bytes, 4)?;
-        if u32_at(bytes, directory)? != 1 {
-            return Err("Unsupported CFZ directory compression".into());
-        }
-        let data = inflate(bytes, directory + 4)?;
+        let data = match u32_at(bytes, directory)? {
+            // Stored uncompressed, as some fan archive tools write it.
+            0 => {
+                let length = u32_at(bytes, directory + 4)?;
+                bytes
+                    .get(directory + 8..)
+                    .and_then(|rest| rest.get(..length))
+                    .ok_or("Truncated CFZ directory")?
+                    .to_vec()
+            }
+            1 => inflate(bytes, directory + 4)?,
+            _ => return Err("Unsupported CFZ directory compression".into()),
+        };
         if data.len() != u32_at(bytes, 8)? {
             return Err("CFZ directory size mismatch".into());
         }

@@ -55,19 +55,26 @@ fn inside(p: Vec2, polygon: &[Vec2]) -> bool {
     }
     inside
 }
+/// A pixel's centre in the paint layout, which is always 256 units wide.
+fn layout_point(x: usize, y: usize, width: usize) -> Vec2 {
+    (Vec2::new(x as f32, y as f32) + 0.5) * (256. / width as f32)
+}
 pub fn fill(chassis: &mut Chassis, panel: Option<usize>, color: [u8; 4]) -> Result<(), String> {
     let bytes = chassis.texture.as_mut().ok_or("Chassis has no paint map")?;
-    for y in 0..256 {
-        for x in 0..256 {
+    let (w, h, _) = rgba(bytes)?;
+    let top_down = bytes[17] & 32 != 0;
+    for y in 0..h {
+        for x in 0..w {
             let selected = panel.is_none_or(|id| {
                 chassis
                     .paint_layout
                     .group_uvs
                     .get(id)
-                    .is_some_and(|p| inside(Vec2::new(x as f32 + 0.5, y as f32 + 0.5), p))
+                    .is_some_and(|p| inside(layout_point(x, y, w), p))
             });
             if selected {
-                let offset = 18 + ((255 - y) * 256 + x) * 4;
+                let row = if top_down { y } else { h - y - 1 };
+                let offset = 18 + (row * w + x) * 4;
                 bytes[offset..offset + 4].copy_from_slice(&[color[2], color[1], color[0], 0]);
             }
         }
@@ -103,7 +110,7 @@ pub fn texture(
         let max = poly.iter().copied().reduce(Vec2::max).unwrap();
         for y in 0..h {
             for x in 0..w {
-                let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                let p = layout_point(x, y, w);
                 if !inside(p, poly) {
                     continue;
                 }

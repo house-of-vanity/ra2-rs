@@ -13,6 +13,13 @@ pub struct ComponentDefinition {
     pub fields: BTreeMap<String, String>,
 }
 impl ComponentDefinition {
+    /// Text in UTF-8 or, as the original tools write it, one byte per character.
+    pub fn decode(bytes: &[u8]) -> Self {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => Self::parse(text),
+            Err(_) => Self::parse(&bytes.iter().map(|&b| char::from(b)).collect::<String>()),
+        }
+    }
     pub fn parse(text: &str) -> Self {
         Self {
             fields: text
@@ -49,12 +56,7 @@ impl ComponentCatalog {
         let definitions = archive
             .files
             .into_iter()
-            .map(|(name, bytes)| {
-                (
-                    name,
-                    ComponentDefinition::parse(&String::from_utf8_lossy(&bytes)),
-                )
-            })
+            .map(|(name, bytes)| (name, ComponentDefinition::decode(&bytes)))
             .collect();
         Ok(Self { definitions })
     }

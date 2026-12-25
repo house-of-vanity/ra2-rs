@@ -305,7 +305,7 @@ impl Multiplayer {
         let e = session.library.get(index).ok_or("Choose a robot")?;
         let bytes = ra2_formats::bot::encode(&e.robot)?;
         let digest = *blake3::hash(&bytes).as_bytes();
-        validate_bot(&e.robot)?;
+        validate_bot(&e.robot, bytes.len())?;
         self.bots.insert(digest, e.robot.clone());
         self.selected = Some(index);
         Ok(Request::Select(
@@ -333,7 +333,8 @@ impl Multiplayer {
         index: usize,
     ) -> Result<(), String> {
         let entry = battle.library.get(index).ok_or("Choose a robot")?;
-        validate_bot(&entry.robot)?;
+        let bytes = ra2_formats::bot::encode(&entry.robot)?;
+        validate_bot(&entry.robot, bytes.len())?;
         if self
             .settings
             .weight
@@ -341,7 +342,6 @@ impl Multiplayer {
         {
             return Err("Wrong weight class".into());
         }
-        let bytes = ra2_formats::bot::encode(&entry.robot)?;
         let digest = *blake3::hash(&bytes).as_bytes();
         self.bots.insert(digest, entry.robot.clone());
         self.send(Request::Computer(
@@ -429,20 +429,22 @@ impl Multiplayer {
             .clone()
             .ok_or("Compatibility manifest unavailable")?;
         self.local = 0;
-        let robot = self.robot_request(battle, self.selected.unwrap_or(0))?;
         self.settings.name = Settings::lobby_name(&self.name);
         let settings = self.settings.clone();
         let command = service::Command::Host(settings, manifest, GAME_PORT);
         let service = self.service.as_ref().ok_or("Network worker unavailable")?;
         service.send(command)?;
-        if let Err(e) = service.send(service::Command::Game(robot)) {
-            self.disconnect();
-            return Err(e);
-        }
         self.host = true;
         self.screen = Screen::Lobby;
         self.status = "Hosting on LAN".into();
-        Ok(())
+        // Like a guest, a host whose robot is refused stays in the lobby to choose another.
+        let robot = self.robot_request(battle, self.selected.unwrap_or(0))?;
+        let service = self.service.as_ref().ok_or("Network worker unavailable")?;
+        let sent = service.send(service::Command::Game(robot));
+        if sent.is_err() {
+            self.disconnect();
+        }
+        sent
     }
     fn disconnect(&mut self) {
         self.service = None;
@@ -481,13 +483,17 @@ fn thumbnail(p: &Player) -> String {
         blake3::Hash::from_bytes(p.digest).to_hex()
     )
 }
-fn validate_bot(r: &arena_core::robot::RobotDefinition) -> Result<(), String> {
+fn validate_bot(r: &arena_core::robot::RobotDefinition, size: usize) -> Result<(), String> {
     if r.components.is_empty()
         || r.components.len() > 256
         || r.controllers.iter().map(|c| c.keys.len()).sum::<usize>() > 128
         || r.chassis.model.is_none()
     {
         return Err("Robot exceeds network component/input limits or has no chassis".into());
+    }
+    if size > arena_net::lobby::MAX_BOT_BYTES {
+        // Only fan-made paint takes this much room.
+        return Err("Robot's paint is too large for multiplayer".into());
     }
     Ok(())
 }
@@ -834,7 +840,7 @@ fn poll(
                     Notice::StartAvailable(available) => net.start_available = available,
                     Notice::Bot(digest, bytes) => {
                         match ra2_formats::bot::decode(&bytes)
-                            .and_then(|bot| validate_bot(&bot).map(|_| bot))
+                            .and_then(|bot| validate_bot(&bot, bytes.len()).map(|_| bot))
                         {
                             Ok(bot) => {
                                 net.bots.insert(digest, Arc::new(bot));
@@ -967,6 +973,54 @@ mod readiness_tests {
         std::fs::remove_file(path).unwrap();
     }
     use std::sync::{Mutex, mpsc};
+
+    #[test]
+    fn a_robot_with_paint_too_large_for_a_match_is_refused_but_its_host_gets_into_the_lobby() {
+        use arena_core::editor::{Workshop, chassis, paint};
+        let host = |paint_size| {
+            let mut robot = Workshop::new().robot;
+            robot.chassis.bottom = chassis::rectangle(500., 500.);
+            robot.chassis.top = chassis::rectangle(500., 500.);
+            chassis::rebuild(&mut robot.chassis).unwrap();
+            robot.chassis.texture = Some(paint::solid_tga(paint_size, paint_size, [90; 4]));
+            let session = battle::Session {
+                library: vec![crate::content::robots::Entry {
+                    path: default(),
+                    team: "Team".into(),
+                    team_key: "team0".into(),
+                    logo: String::new(),
+                    motto: String::new(),
+                    robot: Arc::new(robot),
+                }],
+                ..default()
+            };
+            let (tx, commands) = mpsc::sync_channel(4);
+            let (_, rx) = mpsc::sync_channel(4);
+            let mut net = Multiplayer {
+                manifest: Some(Manifest {
+                    protocol: arena_net::PROTOCOL,
+                    build: [0; 32],
+                    assets: [0; 32],
+                    physics: [0; 32],
+                }),
+                service: Some(service::Service {
+                    tx,
+                    rx: Mutex::new(rx),
+                }),
+                ..default()
+            };
+            let result = net.start_host(&session);
+            assert!(net.screen == Screen::Lobby);
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(service::Command::Host(..))
+            ));
+            (result, commands.try_recv().is_ok())
+        };
+        assert_eq!(host(512), (Ok(()), true));
+        let refused = "Robot's paint is too large for multiplayer";
+        assert_eq!(host(1024), (Err(refused.into()), false));
+    }
 
     #[test]
     fn two_clicks_before_the_host_replies_keep_the_last_choice() {

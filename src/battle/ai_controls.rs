@@ -315,7 +315,11 @@ impl AiControls {
                 binding.component == i
                     && matches!(
                         binding.action.as_str(),
-                        "Spin Clockwise" | "On/Off Clockwise" | "Forward" | "Extend"
+                        "Spin Clockwise"
+                            | "On Clockwise"
+                            | "On/Off Clockwise"
+                            | "Forward"
+                            | "Extend"
                     )
             });
             let negative = robot.bindings.iter().any(|binding| {
@@ -323,6 +327,7 @@ impl AiControls {
                     && matches!(
                         binding.action.as_str(),
                         "Spin Counter-clockwise"
+                            | "On Counter-clockwise"
                             | "On/Off Counter-clockwise"
                             | "Backward"
                             | "Retract"

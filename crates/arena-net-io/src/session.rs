@@ -89,7 +89,7 @@ fn empty(slot: u8) -> Player {
 impl Node {
     pub fn new(local: PeerId, settings: Settings) -> Result<Self> {
         settings.validate()?;
-        Ok(Self {
+        let mut node = Self {
             local,
             stage: Stage::Lobby,
             settings,
@@ -115,7 +115,12 @@ impl Node {
             last_ping: 0,
             loading_since: None,
             start_available: false,
-        })
+        };
+        if local == HOST {
+            // The host's slot is taken before they have a robot, as a guest's is.
+            node.roster()?;
+        }
+        Ok(node)
     }
     pub fn add_peer(&mut self, peer: PeerId, session: SessionId, now: u64) -> Result<()> {
         self.add_peer_with_mtu(peer, session, now, arena_net::transport::MTU)

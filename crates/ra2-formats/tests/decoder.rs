@@ -226,3 +226,121 @@ fn rejects_unknown_record_and_unsupported_version() {
             .contains("Unsupported object record 999")
     );
 }
+
+#[test]
+fn community_mesh_without_material_gets_a_plain_material() {
+    let mut bytes = fixture();
+    let signature = [16u32.to_le_bytes(), 4u32.to_le_bytes()].concat();
+    let mesh = bytes.windows(8).position(|w| w == signature).unwrap();
+    bytes[mesh + 32..mesh + 36].copy_from_slice(&0x00ff_ffffu32.to_le_bytes());
+    let imported = GmfDecoder.decode(&bytes).unwrap();
+    let object = &imported.model.objects[0];
+    assert_eq!(object.material, 0x00ff_ffff);
+    assert_eq!(imported.model.materials[&object.material].color, [0.5; 3]);
+    assert!(imported.model.materials[&0].texture.is_some());
+}
+
+#[test]
+fn community_body_collection_with_minus_one_disabled_pairs_decodes() {
+    let mut bytes = fixture();
+    let name = bytes.windows(7).position(|w| w == b"bodies\0").unwrap() + 7;
+    for minus_one in [u32::MAX, 0x00ff_ffff] {
+        bytes[name..name + 4].copy_from_slice(&minus_one.to_le_bytes());
+        let imported = GmfDecoder.decode(&bytes).unwrap();
+        assert_eq!(imported.model.bodies[0].mass, 2.0);
+    }
+}
+
+#[test]
+fn community_simulation_record_with_nan_settings_decodes() {
+    let mut bytes = fixture();
+    let marker = [18u32.to_le_bytes(), 2u32.to_le_bytes()].concat();
+    let list = bytes.windows(8).position(|w| w == marker).unwrap();
+    let mut simulation = vec![];
+    string(&mut simulation, "Generic_M");
+    simulation.extend([0xff; 20]);
+    int(&mut simulation, 0);
+    simulation.push(1);
+    simulation.extend([0xff; 8]);
+    simulation.push(1);
+    simulation.extend([0xff; 8]);
+    simulation.push(1);
+    simulation.extend([0xff; 4]);
+    int(&mut simulation, 0);
+    let record = chunk(30, 2, simulation);
+    let length = u32::from_le_bytes(bytes[list + 8..list + 12].try_into().unwrap());
+    bytes[list + 8..list + 12].copy_from_slice(&(length + record.len() as u32).to_le_bytes());
+    bytes[list + 12..list + 16].copy_from_slice(&4u32.to_le_bytes());
+    bytes.extend(record);
+    let imported = GmfDecoder.decode(&bytes).unwrap();
+    assert!(imported.report.extensions.iter().any(|e| e.node_type == 30));
+}
+
+#[test]
+fn community_duplicate_material_identifier_keeps_the_first_definition() {
+    let bytes = fixture();
+    let marker = [7u32.to_le_bytes(), 2u32.to_le_bytes()].concat();
+    let list = bytes.windows(8).position(|w| w == marker).unwrap();
+    let length = u32::from_le_bytes(bytes[list + 8..list + 12].try_into().unwrap()) as usize;
+    let material = bytes[list + 16..list + 12 + length].to_vec();
+    let mut payload = vec![];
+    int(&mut payload, 2);
+    payload.extend(&material);
+    payload.extend(&material);
+    let mut duplicated = bytes[..list].to_vec();
+    duplicated.extend(chunk(7, 2, payload));
+    duplicated.extend(&bytes[list + 12 + length..]);
+    let imported = GmfDecoder.decode(&duplicated).unwrap();
+    assert_eq!(imported.model.materials.len(), 1);
+    assert!(imported.model.materials[&0].texture.is_some());
+    assert!(
+        imported
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.contains("defined again"))
+    );
+}
+
+#[test]
+fn community_body_collection_declaring_pairs_without_a_pair_record_decodes() {
+    let mut bytes = fixture();
+    let name = bytes.windows(7).position(|w| w == b"bodies\0").unwrap() + 7;
+    bytes[name..name + 4].copy_from_slice(&1u32.to_le_bytes());
+    let imported = GmfDecoder.decode(&bytes).unwrap();
+    assert_eq!(imported.model.bodies[0].mass, 2.0);
+    assert!(
+        imported
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.contains("not listed"))
+    );
+}
+
+#[test]
+fn community_object_list_may_end_with_the_file_but_not_be_truncated() {
+    let bytes = fixture();
+    let marker = [18u32.to_le_bytes(), 2u32.to_le_bytes()].concat();
+    let list = bytes.windows(8).position(|w| w == marker).unwrap();
+    let length = u32::from_le_bytes(bytes[list + 8..list + 12].try_into().unwrap());
+    let decode = |declared_length: u32, bytes: &[u8]| {
+        let mut bytes = bytes.to_vec();
+        bytes[list + 8..list + 12].copy_from_slice(&declared_length.to_le_bytes());
+        bytes[list + 12..list + 16].copy_from_slice(&5u32.to_le_bytes());
+        GmfDecoder.decode(&bytes)
+    };
+    for declared_length in [length, u32::MAX] {
+        let imported = decode(declared_length, &bytes).unwrap();
+        assert_eq!(imported.model.objects.len(), 1);
+        assert!(
+            imported
+                .report
+                .warnings
+                .iter()
+                .any(|w| w.contains("5 objects declared"))
+        );
+    }
+    assert!(decode(length + 100, &bytes).is_err());
+    assert!(decode(u32::MAX, &bytes[..bytes.len() - 2]).is_err());
+}
