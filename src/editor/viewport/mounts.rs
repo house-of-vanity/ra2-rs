@@ -160,6 +160,7 @@ mod tests {
             destruction_check: false,
             damage_demo: false,
             damage_check: false,
+            plugins: Default::default(),
         });
         world.run_system_once(super::super::setup).unwrap();
         let mut view = world.remove_resource::<View>().unwrap();
