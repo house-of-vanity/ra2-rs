@@ -11,6 +11,16 @@ use arena_core::mechanism::Command;
 use arena_core::{mechanism::*, robot::RobotDefinition};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
+
+/// The original sets this once, for every arena and the test garage (0x4ac35c).
+pub(crate) const GRAVITY: f32 = 12.;
+
+pub(crate) fn physics() -> RapierConfiguration {
+    RapierConfiguration {
+        gravity: Vec3::NEG_Y * GRAVITY,
+        ..RapierConfiguration::new(1.)
+    }
+}
 #[derive(Component)]
 pub(crate) struct RobotBody;
 #[derive(Component, Clone, Copy, Debug)]

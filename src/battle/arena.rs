@@ -789,7 +789,7 @@ mod tests {
                     .world_mut()
                     .spawn((
                         RapierContextSimulation::default(),
-                        RapierConfiguration::new(1.),
+                        crate::gameplay::physics(),
                     ))
                     .id();
                 let arena = descriptor.clone();

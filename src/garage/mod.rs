@@ -91,7 +91,7 @@ fn setup(
             RapierContextSimulation::default(),
             RapierConfiguration {
                 physics_pipeline_active: false,
-                ..RapierConfiguration::new(1.0)
+                ..crate::gameplay::physics()
             },
         ))
         .id();
