@@ -138,14 +138,13 @@ pub(crate) fn update(
         })
         .collect();
     let objective = if mode == arena_core::match_rules::Mode::KingOfHill {
-        session
-            .arena_state
-            .king
-            .as_ref()
-            .map(|zone| ai_tactics::Rect {
-                min: [zone.min.x, zone.min.z],
-                max: [zone.max.x, zone.max.z],
-            })
+        session.arena_state.king.as_ref().map(|zone| {
+            let (min, max) = zone.reach();
+            ai_tactics::Rect {
+                min: [min.x, min.z],
+                max: [max.x, max.z],
+            }
+        })
     } else {
         None
     };
@@ -221,6 +220,7 @@ pub(crate) fn update(
                 objective,
                 obstacles: &brain.obstacles,
                 hazards: &hazards,
+                counting_out: session.immobility_countdown[robot.id as usize - 1] > 0,
                 radius: 0.6,
             },
             crate::STEP as f32,
@@ -292,17 +292,18 @@ pub(crate) fn update(
         {
             direction = (waypoint - location).normalize_or_zero();
         }
+        let waiting = waiting && decision.tactic != ai_tactics::Tactic::Unstuck;
         let dot = forward.dot(direction).clamp(-1.0, 1.0);
         let mut turn = (forward.y * direction.x - forward.x * direction.y).clamp(-1.0, 1.0);
         let reverse_allowed = matches!(
             decision.tactic,
-            ai_tactics::Tactic::Recover | ai_tactics::Tactic::Flee
+            ai_tactics::Tactic::Recover | ai_tactics::Tactic::Unstuck | ai_tactics::Tactic::Flee
         );
         if !reverse_allowed && dot < -0.8 && turn.abs() < 0.25 {
             turn = if robot.id % 2 == 0 { 1.0 } else { -1.0 };
         }
         let intent = ai_controls::Intent {
-            forward: if direction == Vec2::ZERO {
+            forward: if direction == Vec2::ZERO || decision.tactic == ai_tactics::Tactic::Face {
                 0.0
             } else if dot < -0.5 && reverse_allowed {
                 -0.5
@@ -322,7 +323,12 @@ pub(crate) fn update(
             target,
             forward,
             &brain.obstacles,
-            resources && !waiting && decision.tactic != ai_tactics::Tactic::Recover,
+            resources
+                && !waiting
+                && !matches!(
+                    decision.tactic,
+                    ai_tactics::Tactic::Recover | ai_tactics::Tactic::Unstuck
+                ),
         );
         let samples = brain
             .controls
