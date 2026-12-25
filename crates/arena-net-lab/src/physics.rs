@@ -44,6 +44,7 @@ fn motor() -> RigJoint {
         speed: 14.,
         return_speed: 3.,
         force: 100.,
+        load: [0.; 2],
         burst_force: 400.,
         electricity: 2.,
         air: 0.,

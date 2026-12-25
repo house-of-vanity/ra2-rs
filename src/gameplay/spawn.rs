@@ -400,7 +400,7 @@ pub(crate) fn robot(
         }
         garage.damage.bodies.push(parts);
     }
-    for (i, j) in rig.joints.iter().enumerate() {
+    for (i, j) in rig.joints.iter_mut().enumerate() {
         let parent = rig.bodies[j.parent]
             .frame
             .inverse()
@@ -446,20 +446,8 @@ pub(crate) fn robot(
         if let Some(limits) = j.limits {
             joint.set_limits(motor_axis, limits);
         }
-        joint.set_motor_model(
-            motor_axis,
-            if matches!(
-                j.kind,
-                ActuatorKind::Spin
-                    | ActuatorKind::Steering
-                    | ActuatorKind::Burst
-                    | ActuatorKind::BurstPiston
-            ) {
-                MotorModel::AccelerationBased
-            } else {
-                MotorModel::ForceBased
-            },
-        );
+        j.load = super::mass::load(j, child, &garage.damage.bodies[j.child]);
+        joint.set_motor_model(motor_axis, MotorModel::AccelerationBased);
         joint.set_motor_max_force(motor_axis, 0.0);
         commands.entity(garage.bodies[j.child]).insert((
             ImpulseJoint::new(garage.bodies[j.parent], joint),

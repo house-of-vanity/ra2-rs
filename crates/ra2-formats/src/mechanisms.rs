@@ -211,6 +211,7 @@ pub fn build(
                     },
                     return_speed: power.first().copied().unwrap_or(5.0),
                     force: power.get(1).copied().unwrap_or(40.0),
+                    load: [0.; 2],
                     burst_force: burst
                         .get(2)
                         .copied()

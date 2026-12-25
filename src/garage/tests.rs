@@ -12,6 +12,36 @@ pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
     )
     .unwrap();
     let robot = ra2_formats::bot::decode(&std::fs::read(root.join(path)).unwrap()).unwrap();
+    let start = environment::start(&catalog).unwrap();
+    let mut app = garage(catalog, &robot, start);
+    app.add_systems(
+        PostStartup,
+        |mut commands: Commands,
+         mut garage: ResMut<Garage>,
+         catalog: Res<crate::editor::catalog::Catalog>,
+         mut meshes: ResMut<Assets<Mesh>>,
+         mut materials: ResMut<Assets<StandardMaterial>>,
+         mut images: ResMut<Assets<Image>>| {
+            garage.environment = environment::environment(
+                &mut commands,
+                &garage,
+                &catalog,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+            )
+            .unwrap();
+        },
+    );
+    (app, robot)
+}
+
+/// The robot alone in a physics world. The caller adds the ground.
+fn garage(
+    catalog: crate::editor::catalog::Catalog,
+    robot: &RobotDefinition,
+    placement: Transform,
+) -> App {
     let mut editor = Editor {
         mode: Mode::Test,
         ..Default::default()
@@ -50,6 +80,7 @@ pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
         instance: RobotInstance {
             active: true,
             running: true,
+            placement: Some(placement),
             ..RobotInstance::new(0, context, crate::config::GarageConfig::default())
         },
         camera,
@@ -73,20 +104,10 @@ pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
          mut meshes: ResMut<Assets<Mesh>>,
          mut materials: ResMut<Assets<StandardMaterial>>,
          mut images: ResMut<Assets<Image>>| {
-            garage.placement = Some(environment::start(&catalog).unwrap());
             spawn::robot(
                 &mut commands,
                 &mut garage,
                 &editor.document.robot,
-                &catalog,
-                &mut meshes,
-                &mut materials,
-                &mut images,
-            )
-            .unwrap();
-            garage.environment = environment::environment(
-                &mut commands,
-                &garage,
                 &catalog,
                 &mut meshes,
                 &mut materials,
@@ -102,7 +123,7 @@ pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
             .before(PhysicsSet::SyncBackend),
     )
     .add_systems(FixedUpdate, damage::contacts.after(PhysicsSet::Writeback));
-    (app, robot)
+    app
 }
 
 #[test]
@@ -2245,4 +2266,264 @@ fn crush_hammer_contact_does_not_mirror_hp_into_the_tool() {
             .iter()
             .any(|n| n.source == Some(0))
     );
+}
+
+/// One rigid box: its mesh is both the display and the collision shape.
+fn block(name: &str, half: Vec3, centre: Vec3, mass: f32) -> arena_core::Model {
+    use arena_core::{Body, CollisionGeometry, Face, Material, Model, Object};
+    let corner = |i: usize| Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2) as f32) - 0.5;
+    let quads = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    Model {
+        materials: [(
+            0,
+            Material {
+                name: "metal".into(),
+                color: [0.5; 3],
+                alpha: 1.,
+                two_sided: false,
+                texture: None,
+                opacity_texture: None,
+                submaterials: default(),
+            },
+        )]
+        .into(),
+        objects: vec![Object {
+            name: name.into(),
+            visible: true,
+            parent: None,
+            transform: Mat4::IDENTITY,
+            vertices: (0..8).map(|i| centre + corner(i) * 2. * half).collect(),
+            faces: quads
+                .iter()
+                .flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]])
+                .map(|vertices| Face {
+                    vertices,
+                    material: 0,
+                    uv: [[0.; 2]; 3],
+                    normals: [Vec3::Y; 3],
+                })
+                .collect(),
+            material: 0,
+            uv_channels: default(),
+        }],
+        bodies: vec![Body {
+            name: name.into(),
+            transform: Mat4::IDENTITY,
+            mass,
+            restitution: 0.,
+            friction: 0.5,
+            geometry: CollisionGeometry::Convex,
+            proxy: name.into(),
+            display_proxy: String::new(),
+            use_display_proxy: false,
+            disabled: false,
+            initially_sleeping: false,
+            children: vec![],
+        }],
+        attachments: vec![arena_core::Attachment {
+            name: "Point01".into(),
+            transform: Mat4::IDENTITY,
+            properties: [("id".into(), "1".into())].into(),
+        }],
+        joints: vec![],
+    }
+}
+
+/// A plain hull on flat ground carrying one fan-made motor, wired to `UP` and `DOWN`.
+/// `output` is the moving body and `limits` its travel, if it has any.
+fn robot_with_motor(
+    class: &str,
+    power: &str,
+    output: arena_core::Model,
+    axis: Vec3,
+    limits: Option<[f32; 2]>,
+) -> (App, RobotDefinition) {
+    use crate::editor::catalog::{Catalog, ComponentAsset};
+    use arena_core::robot::{ControlBinding, Controller, MountPlacement, RobotComponent};
+
+    let mut motor = block("base", Vec3::splat(0.1), Vec3::ZERO, 2.);
+    motor.joints.push(arena_core::ModelJoint {
+        name: "Hinge01".into(),
+        bodies: ["base".into(), output.bodies[0].name.clone()],
+        pivot: Vec3::ZERO,
+        axis,
+        kind: arena_core::JointKind::Hinge {
+            limited: limits.is_some(),
+            friction: 0.,
+            limits: limits.unwrap_or_default(),
+        },
+    });
+    motor.objects.extend(output.objects);
+    motor.bodies.extend(output.bodies);
+    let small = block("box", Vec3::splat(0.05), Vec3::ZERO, 1.);
+    let mut hull = block("hull", Vec3::new(0.9, 0.25, 0.9), Vec3::Y * 0.25, 350.);
+    hull.bodies.clear();
+
+    let mut catalog = Catalog::default();
+    let mut robot = arena_core::editor::Workshop::new().robot;
+    robot.chassis.model = Some(hull);
+    robot.chassis.surface_density = 40.;
+    for (class, definition, model, position) in [
+        (
+            class,
+            format!("master = base\npower = {power}\nelecmaxinoutrate = -25"),
+            motor,
+            Vec3::new(0., 1.15, -0.3),
+        ),
+        (
+            "ControlBoard",
+            String::new(),
+            small.clone(),
+            Vec3::new(0., 0.2, 0.2),
+        ),
+        (
+            "Battery",
+            "electotal = 100000\nelecmaxinoutrate = 10000".into(),
+            small,
+            Vec3::new(0., 0.2, -0.2),
+        ),
+    ] {
+        let key = format!("components/{}.txt", class.to_lowercase());
+        robot.components.push(RobotComponent {
+            parent: Some(0),
+            parent_mount: 0,
+            own_mount: 1,
+            mounting: MountPlacement {
+                position,
+                ..default()
+            },
+            class: class.into(),
+            definition: key.clone(),
+            settings: default(),
+        });
+        let definition = format!("base = {class}\n{definition}\n");
+        catalog.components.insert(
+            key.clone(),
+            ComponentAsset {
+                reference: key.clone(),
+                source: std::path::PathBuf::from(&key),
+                key,
+                definition: ra2_formats::components::ComponentDefinition::parse(&definition),
+                model: std::sync::Arc::new(model),
+                preview: String::new(),
+            },
+        );
+    }
+    robot.controllers = vec![Controller {
+        name: "Motor".into(),
+        position: [0, 0],
+        kind: 1,
+        keys: vec![vec![0, 0, UP, 0], vec![0, 0, DOWN, 0]],
+    }];
+    robot.bindings = ["Spin Clockwise", "Spin Counter-clockwise"]
+        .iter()
+        .enumerate()
+        .map(|(key, action)| ControlBinding {
+            component: 1,
+            action: (*action).into(),
+            controller: [0, 0],
+            key,
+        })
+        .collect();
+
+    let mut app = garage(catalog, &robot, Transform::IDENTITY);
+    let context = app.world().resource::<Garage>().context;
+    app.world_mut().spawn((
+        RigidBody::Fixed,
+        Collider::cuboid(20., 0.5, 20.),
+        Transform::from_xyz(0., -0.5, 0.),
+        CollisionGroups::new(Group::GROUP_1, Group::ALL),
+        RapierContextEntityLink(context),
+    ));
+    (app, robot)
+}
+const UP: i32 = 200;
+const DOWN: i32 = 208;
+
+#[test]
+fn a_servo_locks_a_heavy_arm_where_the_key_is_released() {
+    let arm = block(
+        "arm",
+        Vec3::new(0.15, 0.2, 0.7),
+        Vec3::new(0., 0., -0.5),
+        120.,
+    );
+    for (power, limits) in [
+        ("3 600", Some([-0.6, 0.6])),
+        ("3 600", None),
+        ("-3 600", None),
+    ] {
+        let (mut app, robot) =
+            robot_with_motor("ServoMotor", power, arm.clone(), Vec3::NEG_X, limits);
+        let mut angle_after = |keys: &[i32], frames| {
+            for _ in 0..frames {
+                press_native_keys(&mut app, &robot, keys);
+                app.update();
+            }
+            let bodies = &app.world().resource::<Garage>().bodies;
+            let [hull, arm] = [0, 1].map(|i| app.world().get::<Transform>(bodies[i]).unwrap());
+            let joint = app.world().get::<ImpulseJoint>(bodies[1]).unwrap();
+            drive::joint_position(hull, arm, joint.data.as_ref(), false)
+        };
+        let rest = angle_after(&[], 240);
+        let [raising, up] = [angle_after(&[UP], 15), angle_after(&[UP], 15)];
+        let held = angle_after(&[], 240);
+        let [falling, down] = [angle_after(&[DOWN], 15), angle_after(&[DOWN], 15)];
+        println!(
+            "{power}, limits {limits:?}: rest {rest:.3}, up {up:.3}, held {held:.3}, down {down:.3}"
+        );
+        assert!(rest.abs() < 0.03, "the arm sagged to {rest:.2} rad");
+        assert!(up.abs() > 0.3, "the arm rose only to {up:.2} rad");
+        assert!((held - up).abs() < 0.03, "the arm slid to {held:.2} rad");
+        assert_eq!(up < 0., power.starts_with('-'), "it turned the wrong way");
+        // Rated 3, it aims at 2 rad/s, and its weight hardly changes that.
+        for speed in [up - raising, falling - down].map(|angle| angle.abs() * 120. / 15.) {
+            assert!(
+                (speed - 2.).abs() < 0.1,
+                "the arm turns at {speed:.2} rad/s"
+            );
+        }
+        assert!(
+            (held - down).abs() > 0.3,
+            "the arm is stuck at {down:.2} rad"
+        );
+    }
+}
+
+#[test]
+fn a_servo_is_rated_by_how_far_its_load_reaches_out_from_the_hinge() {
+    // 20 kg whose centre lies 0.5 to the side of the hinge and 0.3 along it.
+    let arm = block("arm", Vec3::splat(0.2), Vec3::new(-0.3, 0., -0.5), 20.);
+    let (mut app, _) = robot_with_motor("ServoMotor", "3 26", arm, Vec3::NEG_X, None);
+    app.update();
+    let garage = app.world().resource::<Garage>();
+    let [mass, offset] = garage.rig.as_ref().unwrap().joints[0].load;
+    assert!((mass - 20.).abs() < 0.001 && (offset - 0.5).abs() < 0.001);
+}
+
+#[test]
+#[ignore = "requires local game assets"]
+fn stock_forkie_has_the_original_servo_torque_and_speed() {
+    let (mut app, _) = native_garage("Teams/Team0/Bot3.bot");
+    app.update();
+    let garage = app.world().resource::<Garage>();
+    let rig = garage.rig.as_ref().unwrap();
+    let fork = rig.joints.iter().find(|j| j.kind == ActuatorKind::Servo);
+    let fork = fork.unwrap();
+    // The running original has 45, 0.389, 2.496 and 687.6 in memory. Our centre of
+    // mass is 2 cm further out, because we compute it from other shapes.
+    let ([mass, offset], [speed, torque]) = (fork.load, fork.servo_rating());
+    println!("mass {mass}, offset {offset}, speed {speed}, torque {torque}");
+    assert!((mass - 45.).abs() < 0.01);
+    assert!((offset - 0.389).abs() < 0.03);
+    assert!((torque - 687.6).abs() < 30.);
+    assert_eq!(fork.servo_speed(1., 1.), 2.);
+    assert_eq!(fork.servo_speed(-1., 1.), -2.);
 }

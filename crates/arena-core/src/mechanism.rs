@@ -32,11 +32,42 @@ pub struct RigJoint {
     pub speed: f32,
     pub return_speed: f32,
     pub force: f32,
+    /// For servos: the mass that the joint turns, and how far it sits from the anchor
+    /// across the hinge. Zero until the robot is built.
+    pub load: [f32; 2],
     pub burst_force: f32,
     pub electricity: f32,
     pub air: f32,
     pub start: f32,
     pub stop: f32,
+}
+impl RigJoint {
+    /// Speed and torque that a native servo makes of its `power` and `load` (0x480510).
+    /// Here `speed` and `force` still are the two numbers of `power`.
+    pub fn servo_rating(&self) -> [f32; 2] {
+        let [mass, offset] = self.load;
+        let slow = 2. * self.force / (mass * (1. + offset));
+        let lever = mass * (1. - offset);
+        let torque = 75. * self.force;
+        [
+            self.speed * slow.min(1.),
+            if lever > 0. {
+                torque.min(25. * lever)
+            } else {
+                torque
+            },
+        ]
+    }
+    /// Motor target of a native servo in whole radians per second. Every step drops the
+    /// fraction, as the original does.
+    pub fn servo_speed(&self, drive: f32, health: f32) -> f32 {
+        // A command is a whole per cent. Damage cuts it to half at no health (0x45fa90).
+        let percent = ((drive * 100.).round() * (0.5 + 0.5 * health)).trunc();
+        // The original keeps the product in x87 precision, and its factor is the `f32`
+        // 0.01, a little less than 0.01 (0x4814ca). So a full command at 18 asks for 17.
+        let speed = f64::from(self.servo_rating()[0]);
+        (f64::from(percent) * f64::from(0.01_f32) * speed).trunc() as f32
+    }
 }
 #[derive(Clone, Debug, Default)]
 pub struct Rig {
@@ -297,25 +328,24 @@ impl ActuatorState {
         measured: Option<f32>,
     ) -> (Option<f32>, f32, f32) {
         if !self.initialized {
-            self.position = joint.start;
+            self.position = measured.unwrap_or(joint.start);
             self.initialized = true;
         }
         match joint.kind {
-            ActuatorKind::Servo if joint.limits.is_none() => {
-                (None, command.drive * joint.speed, command.drive.abs())
-            }
             ActuatorKind::Spin => (
                 None,
                 command.drive * joint.speed,
                 command.drive.abs().max(command.steer.abs()),
             ),
             ActuatorKind::Steering => (Some(command.steer * 0.6), 0.0, command.steer.abs()),
+            // Native servos and pistons (0x481450, 0x4b5240) turn at a constant speed
+            // and lock where they stand once no control moves them.
+            ActuatorKind::Servo | ActuatorKind::Piston if command.drive == 0.0 => {
+                (Some(self.position), 0.0, 0.0)
+            }
             ActuatorKind::Servo | ActuatorKind::Piston => {
-                self.position += command.drive * joint.speed * dt;
-                if let Some([min, max]) = joint.limits {
-                    self.position = self.position.clamp(min, max);
-                }
-                (Some(self.position), 0.0, command.drive.abs())
+                self.initialized = false; // lock at the new position afterwards
+                (None, command.drive * joint.speed, command.drive.abs())
             }
             ActuatorKind::Burst | ActuatorKind::BurstPiston => {
                 if command.fire && self.burst_time <= 0.0 {
@@ -446,6 +476,7 @@ mod actuator_tests {
             speed: 1.0,
             return_speed: 1.0,
             force: 20.0,
+            load: [0.; 2],
             burst_force: 80.0,
             electricity: 0.0,
             air: 10.0,
@@ -454,21 +485,69 @@ mod actuator_tests {
         }
     }
     #[test]
-    fn servo_range_and_burst_feedback_return_without_retrigger() {
-        let j = joint(ActuatorKind::Piston);
-        let mut s = ActuatorState::default();
-        for _ in 0..20 {
-            s.step(
-                &j,
-                Command {
-                    drive: 1.0,
-                    ..Default::default()
-                },
-                0.1,
-                None,
-            );
+    fn a_servo_turns_at_its_speed_and_locks_where_it_was_released() {
+        for kind in [ActuatorKind::Servo, ActuatorKind::Piston] {
+            let j = joint(kind);
+            let mut s = ActuatorState::default();
+            let drive = |drive| Command {
+                drive,
+                ..Default::default()
+            };
+            assert_eq!(s.step(&j, drive(0.), 0.1, Some(0.2)).0, Some(0.2));
+            let moving = (None, -j.speed, 1.);
+            assert_eq!(s.step(&j, drive(-1.), 0.1, Some(0.2)), moving);
+            assert_eq!(s.step(&j, drive(-1.), 0.1, Some(0.1)), moving);
+            assert_eq!(s.step(&j, drive(0.), 0.1, Some(0.05)).0, Some(0.05));
+            // The lock keeps its place even if a load pushes the part a little.
+            assert_eq!(s.step(&j, drive(0.), 0.1, Some(0.04)), (Some(0.05), 0., 0.));
         }
-        assert_eq!(s.position, 1.0);
+    }
+    #[test]
+    fn servo_rating_matches_the_running_original() {
+        // Read from the game's memory: Forkie's fork, and motors that the same native
+        // function rates: a wheel of Forkie and the disc of the fan-made Hypno-Disc.
+        for (power, load, [speed, torque]) in [
+            ([3., 26.], [45., 0.3888], [2.4962, 687.6]),
+            ([18., 14.], [27., 0.], [18., 675.]),
+            ([370., 140.], [78.973, 0.], [370., 1974.3]),
+            ([3., 2.], [45., 0.], [3. * 4. / 45., 150.]),
+            ([3., 26.], [45., 1.2], [3. * 52. / 99., 1950.]),
+        ] {
+            let servo = RigJoint {
+                speed: power[0],
+                force: power[1],
+                load,
+                ..joint(ActuatorKind::Servo)
+            };
+            let rating = servo.servo_rating();
+            assert!((rating[0] - speed).abs() < 0.001, "{rating:?}");
+            assert!((rating[1] - torque).abs() < 0.1, "{rating:?}");
+        }
+    }
+    #[test]
+    fn servo_speed_is_cut_to_whole_radians_as_in_the_original() {
+        let speed = |rated, drive, health| {
+            let servo = RigJoint {
+                speed: rated,
+                ..joint(ActuatorKind::Servo)
+            };
+            servo.servo_speed(drive, health)
+        };
+        // Read from the game's memory: Forkie's fork, and its wheels, rated 18.
+        assert_eq!(speed(2.4962, 1., 1.), 2.);
+        assert_eq!(speed(2.4962, -1., 1.), -2.);
+        assert_eq!(speed(18., 1., 1.), 17.);
+        // Half a command, and half a command cut to 37 % by damage.
+        assert_eq!(speed(2.4962, 0.5, 1.), 1.);
+        assert_eq!(speed(2.7, 0.5, 1.), 1.);
+        assert_eq!(speed(2.7, 0.5, 0.5), 0.);
+        // Damage cuts the full command to 80 %, 79 % (not 79.95 %) and 50 %.
+        assert_eq!(speed(2.51, 1., 0.6), 2.);
+        assert_eq!(speed(2.51, 1., 0.599), 1.);
+        assert_eq!(speed(2.4962, 1., 0.), 1.);
+    }
+    #[test]
+    fn burst_feedback_returns_without_retrigger() {
         let j = joint(ActuatorKind::BurstPiston);
         let mut s = ActuatorState::default();
         assert_eq!(
