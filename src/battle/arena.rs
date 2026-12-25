@@ -20,6 +20,8 @@ pub(crate) struct Zone {
     local_max: Vec3,
 }
 impl Zone {
+    const MARGIN: Vec3 = Vec3::new(0.25, 0.5, 0.25);
+
     pub fn from_object(model: &Model, name: &str) -> Result<Self, String> {
         let o = model
             .object(name)
@@ -36,8 +38,16 @@ impl Zone {
     }
     pub fn contains(&self, p: Vec3) -> bool {
         let p = self.inverse.transform_point3(p);
-        let margin = Vec3::new(0.25, 0.5, 0.25);
-        p.cmpge(self.local_min - margin).all() && p.cmple(self.local_max + margin).all()
+        p.cmpge(self.local_min - Self::MARGIN).all() && p.cmple(self.local_max + Self::MARGIN).all()
+    }
+    /// World bounds including the rim where a robot still scores.
+    pub fn reach(&self) -> (Vec3, Vec3) {
+        let to_arena = self.inverse.inverse();
+        let (min, max) = (self.local_min - Self::MARGIN, self.local_max + Self::MARGIN);
+        let corners = (0..8)
+            .map(|i| BVec3::new(i & 1 > 0, i & 2 > 0, i & 4 > 0))
+            .map(|far| to_arena.transform_point3(Vec3::select(far, max, min)));
+        aabb(corners).unwrap()
     }
 }
 pub(crate) fn aabb(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
@@ -587,6 +597,21 @@ fn spawn_inner(
 mod tests {
     use super::*;
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
+
+    #[test]
+    fn hill_bounds_include_the_scoring_margin() {
+        let zone = Zone {
+            min: Vec3::splat(-2.),
+            max: Vec3::splat(2.),
+            inverse: Mat4::IDENTITY,
+            local_min: Vec3::splat(-2.),
+            local_max: Vec3::splat(2.),
+        };
+        let (min, max) = zone.reach();
+        assert_eq!((min.x, max.z), (-2.25, 2.25));
+        assert!(zone.contains(min) && zone.contains(max));
+        assert!(!zone.contains(max + Vec3::X * 0.01));
+    }
 
     /// Run with:
     /// RA2_GAME_DIR='/path/to/Robot Arena 2' cargo test --bin ra2-rs \
