@@ -2527,3 +2527,35 @@ fn stock_forkie_has_the_original_servo_torque_and_speed() {
     assert_eq!(fork.servo_speed(1., 1.), 2.);
     assert_eq!(fork.servo_speed(-1., 1.), -2.);
 }
+
+#[test]
+fn a_spinner_rated_beyond_rapiers_limit_does_not_throw_its_robot_around() {
+    let disc = block(
+        "disc",
+        Vec3::new(0.5, 0.05, 0.5),
+        Vec3::new(0., 0.3, 0.),
+        40.,
+    );
+    let (mut app, robot) = robot_with_motor("SpinMotor", "370 140", disc, Vec3::Y, None);
+    for i in 0..600 {
+        press_native_keys(&mut app, &robot, if i < 120 { &[] } else { &[UP] });
+        app.update();
+    }
+    let (mut turn, mut tilt, mut speed) = (0_f32, 0_f32, f32::INFINITY);
+    for _ in 0..240 {
+        press_native_keys(&mut app, &robot, &[UP]);
+        app.update();
+        let bodies = &app.world().resource::<Garage>().bodies;
+        let [hull, disc] = [0, 1].map(|i| app.world().get::<Velocity>(bodies[i]).unwrap().angular);
+        let up = app.world().get::<Transform>(bodies[0]).unwrap().rotation * Vec3::Y;
+        turn = turn.max(hull.length());
+        tilt = tilt.max(up.angle_between(Vec3::Y).to_degrees());
+        speed = speed.min((disc - hull).length());
+    }
+    println!("disc {speed:.0} rad/s, hull turns at {turn:.2} rad/s, tilted {tilt:.1} deg");
+    assert!(speed > 85., "the disc reached only {speed:.0} rad/s");
+    assert!(
+        turn < 1. && tilt < 5.,
+        "hull: {turn:.1} rad/s, {tilt:.1} deg"
+    );
+}

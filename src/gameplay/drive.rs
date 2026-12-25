@@ -2,6 +2,10 @@
 use super::*;
 #[derive(Component)]
 pub(crate) struct Motor(pub usize);
+/// A limit of Rapier, not of the original, which has none. Rapier turns a body by at
+/// most π/4 per step, 94 rad/s here. A motor aimed higher never arrives, so it keeps
+/// pushing its full torque into the chassis. The rest is room for the robot's own turns.
+const MAX_SPIN: f32 = 90.;
 /// Rapier wraps a joint angle to half a turn, so these limits never act.
 const UNLIMITED: [f32; 2] = [-std::f32::consts::TAU, std::f32::consts::TAU];
 pub(crate) fn motors(
@@ -249,7 +253,11 @@ pub(crate) fn motors_for(
             // inertia. A mass-normalized gain makes small wheels stall in turns.
             data.set_motor_velocity(axis, velocity, tuning.wheel_motor_damping);
         } else {
-            data.set_motor_velocity(axis, velocity, tuning.motor_damping);
+            data.set_motor_velocity(
+                axis,
+                velocity.clamp(-MAX_SPIN, MAX_SPIN),
+                tuning.motor_damping,
+            );
         }
         let native_torque = if burst && !states[*i].returning && activity > 0. {
             spec.burst_force * tuning.strike_force_scale
