@@ -565,8 +565,12 @@ pub(crate) fn detach(
             .entity(visual)
             .insert((ChildOf(fragment), transform));
     }
-    if let Some(rig) = &garage.rig {
-        for j in &rig.joints {
+    if let Some(rig) = &mut garage.rig {
+        for j in &mut rig.joints {
+            // A servo that lost weight turns faster, up to its rated speed.
+            let anchor = rig.bodies[j.child].frame.inverse();
+            let anchor = anchor.transform_point3(j.anchor);
+            j.load = super::mass::load(j, anchor, &garage.damage.bodies[j.child]);
             if detached.contains(&j.component) || owned_bodies.contains(&j.child) {
                 commands
                     .entity(garage.bodies[j.child])

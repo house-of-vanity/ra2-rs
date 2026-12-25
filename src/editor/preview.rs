@@ -76,8 +76,11 @@ impl Preview {
         let inputs = self.controls.evaluate(robot, &samples);
         let dt = dt.clamp(0., 0.05);
         for (i, j) in self.rig.joints.iter().enumerate() {
-            let (target, speed, _) =
-                self.states[i].step(j, inputs[j.component], dt, Some(self.positions[i]));
+            let input = inputs[j.component];
+            let (target, mut speed, _) = self.states[i].step(j, input, dt, Some(self.positions[i]));
+            if j.kind == ActuatorKind::Servo {
+                speed = j.servo_speed(input.drive, 1.);
+            }
             self.positions[i] = if let Some(target) = target {
                 if matches!(j.kind, ActuatorKind::Burst | ActuatorKind::BurstPiston) {
                     self.positions[i]
@@ -87,7 +90,11 @@ impl Preview {
                     target
                 }
             } else {
-                (self.positions[i] + speed * dt).rem_euclid(std::f32::consts::TAU)
+                let position = self.positions[i] + speed * dt;
+                match j.limits {
+                    Some([min, max]) => position.clamp(min, max),
+                    None => position.rem_euclid(std::f32::consts::TAU),
+                }
             };
         }
         let mut delta = vec![None; self.rest.len()];

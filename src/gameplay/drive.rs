@@ -2,6 +2,12 @@
 use super::*;
 #[derive(Component)]
 pub(crate) struct Motor(pub usize);
+/// A limit of Rapier, not of the original, which has none. Rapier turns a body by at
+/// most π/4 per step, 94 rad/s here. A motor aimed higher never arrives, so it keeps
+/// pushing its full torque into the chassis. The rest is room for the robot's own turns.
+const MAX_SPIN: f32 = 90.;
+/// Rapier wraps a joint angle to half a turn, so these limits never act.
+const UNLIMITED: [f32; 2] = [-std::f32::consts::TAU, std::f32::consts::TAU];
 pub(crate) fn motors(
     mut host: ResMut<crate::garage::Garage>,
     mut battle: Option<ResMut<crate::battle::Session>>,
@@ -82,19 +88,18 @@ pub(crate) fn motors_for(
         .iter()
         .enumerate()
         .map(|(i, j)| {
-            if !has_control
-                || !damage.health.operational(j.component)
-                || (j.kind == ActuatorKind::Burst
-                    && damage.health.parts[j.component].fraction() <= 0.5)
-            {
+            let powered = has_control
+                && damage.health.operational(j.component)
+                && !(j.kind == ActuatorKind::Burst
+                    && damage.health.parts[j.component].fraction() <= 0.5);
+            let command = if powered {
+                commands.get(j.component).copied().unwrap_or_default()
+            } else if matches!(j.kind, ActuatorKind::Servo | ActuatorKind::Piston) {
+                Command::default() // The lock needs no power.
+            } else {
                 return (None, 0., 0.);
-            }
-            states[i].step(
-                j,
-                commands.get(j.component).copied().unwrap_or_default(),
-                dt,
-                measured[i],
-            )
+            };
+            states[i].step(j, command, dt, measured[i])
         })
         .collect::<Vec<_>>();
     let electric: f32 = rig
@@ -226,6 +231,21 @@ pub(crate) fn motors_for(
                     },
                 );
             }
+        } else if matches!(spec.kind, ActuatorKind::Servo | ActuatorKind::Piston) {
+            data.set_limits(
+                axis,
+                position.map_or(spec.limits.unwrap_or(UNLIMITED), |p| [p, p]),
+            );
+            let velocity = if spec.kind == ActuatorKind::Servo {
+                let drive = commands.get(spec.component).map_or(0., |c| c.drive);
+                spec.servo_speed(drive, fraction)
+            } else {
+                velocity
+            };
+            // Havok holds the target speed exactly, as far as the torque allows. Rapier lets
+            // the load pull it off target. A gain of 4 / dt keeps Forkie's fork, which aims
+            // at 2 rad/s, between 1.8 and 2.2. At 1 / dt it rose at 1.3 and fell at 2.6.
+            data.set_motor_velocity(axis, velocity, 4. / dt);
         } else if let Some(position) = position {
             data.set_motor_position(axis, position, tuning.servo_stiffness, tuning.servo_damping);
         } else if wheel_radii[*i].is_some() {
@@ -233,10 +253,16 @@ pub(crate) fn motors_for(
             // inertia. A mass-normalized gain makes small wheels stall in turns.
             data.set_motor_velocity(axis, velocity, tuning.wheel_motor_damping);
         } else {
-            data.set_motor_velocity(axis, velocity, tuning.motor_damping);
+            data.set_motor_velocity(
+                axis,
+                velocity.clamp(-MAX_SPIN, MAX_SPIN),
+                tuning.motor_damping,
+            );
         }
         let native_torque = if burst && !states[*i].returning && activity > 0. {
             spec.burst_force * tuning.strike_force_scale
+        } else if spec.kind == ActuatorKind::Servo {
+            spec.servo_rating()[1] / tuning.motor_force_scale
         } else {
             spec.force
         };
@@ -251,6 +277,8 @@ pub(crate) fn motors_for(
             axis,
             if spec.kind == ActuatorKind::Passive {
                 0.
+            } else if spec.kind == ActuatorKind::Servo {
+                torque * supply // The command and damage change its speed instead.
             } else {
                 torque
                     * supply
