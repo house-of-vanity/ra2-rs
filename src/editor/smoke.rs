@@ -159,8 +159,6 @@ pub fn run(
         17 => click(&mut events, "new analog"),
         18 => {
             ui.values.insert("control name".into(), "Drive".into());
-            editor.key_positive = 17;
-            editor.key_negative = 31;
             click(&mut events, "ok button");
         }
         19 => {

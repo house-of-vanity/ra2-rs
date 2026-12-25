@@ -96,6 +96,8 @@ pub struct State {
     pub interactive: BTreeSet<String>,
     pub images: BTreeMap<String, String>,
     pub colors: BTreeMap<String, [f32; 4]>,
+    /// Text box that waits for a key.
+    pub framed: Option<String>,
     pub choices: BTreeMap<String, Vec<String>>,
     pub input_filters: BTreeMap<String, input_filter::GroupedCode>,
     pub popup: Option<String>,
@@ -207,7 +209,7 @@ impl Plugin for LegacyUiPlugin {
             );
     }
 }
-fn setup(
+pub(crate) fn setup(
     mut commands: Commands,
     cameras: Query<Entity, With<MenuCamera>>,
     mut images: ResMut<Assets<Image>>,

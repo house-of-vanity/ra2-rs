@@ -6,7 +6,10 @@ use crate::legacy_ui::{
     assets::{LegacyAssets, decode_image},
     canvas::Pixels,
 };
-use ra2_formats::gib::Widget;
+use ra2_formats::{
+    bot_input::{BotInput, joystick_name},
+    gib::Widget,
+};
 use std::sync::Arc;
 
 pub const EFFECTS: [&str; 6] = [
@@ -59,18 +62,49 @@ fn rename_exact(w: &mut Widget, from: &str, to: &str) {
     }
 }
 
-pub fn key_name(code: i32) -> String {
-    match code {
-        17 => "W".into(),
-        31 => "S".into(),
-        30 => "A".into(),
-        32 => "D".into(),
-        57 => "Space".into(),
-        200 => "Up".into(),
-        208 => "Down".into(),
-        203 => "Left".into(),
-        205 => "Right".into(),
-        _ => format!("Key {code}"),
+/// Name of a DirectInput code in the original (0x5d79a0). It shows the same name for `;` and `'`.
+fn key_name(code: i32) -> &'static str {
+    const NAMES: [(i32, &str); 18] = [
+        (1, "Esc|1|2|3|4|5|6|7|8|9|0|-|=|Backspace"),
+        (15, "Tab|Q|W|E|R|T|Y|U|I|O|P|[|]|Enter"),
+        (29, "Ctrl (left)|A|S|D|F|G|H|J|K|L|'|'|`"),
+        (42, r"Shift (left)|\|Z|X|C|V|B|N|M|,|.|/|Shift (right)"),
+        (55, "* (numpad)|Alt (left)|Space|CapsLock"),
+        (59, "F1|F2|F3|F4|F5|F6|F7|F8|F9|F10|NumLock|ScrollLock"),
+        (
+            71,
+            "7 (numpad)|8 (numpad)|9 (numpad)|- (numpad)|4 (numpad)|5 (numpad)",
+        ),
+        (
+            77,
+            "6 (numpad)|+ (numpad)|1 (numpad)|2 (numpad)|3 (numpad)|0 (numpad)|. (numpad)",
+        ),
+        (87, "F11|F12"),
+        (100, "F13|F14|F15"),
+        (153, "NextTrack"),
+        (156, "Enter (numpad)|Ctrl (right)"),
+        (181, "/ (numpad)"),
+        (183, "SysRq|Alt (right)"),
+        (197, "Pause||Home|UpArrow|PageUp"),
+        (
+            203,
+            "LeftArrow||RightArrow||End|DownArrow|PageDown|Insert|Delete",
+        ),
+        (219, "Windows (left)|Windows (right)"),
+        (236, "Mail"),
+    ];
+    let name = NAMES.iter().find_map(|(first, names)| {
+        let index = usize::try_from(code - first).ok()?;
+        names.split('|').nth(index)
+    });
+    name.unwrap_or_default()
+}
+/// Name of a controller input slot, e.g. `W` or `J0: Button 0`.
+fn input_name(record: &[i32]) -> String {
+    match BotInput::parse(record) {
+        Some(BotInput::Key(code)) => key_name(code).into(),
+        Some(BotInput::Joystick { device, code }) => joystick_name(device, code),
+        None => "Unknown".into(),
     }
 }
 fn slot(ui: &mut State, assets: &LegacyAssets, name: &str, file: &str) {
@@ -81,6 +115,7 @@ fn slot(ui: &mut State, assets: &LegacyAssets, name: &str, file: &str) {
 pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &mut State) {
     ui.checked
         .insert("texture or template cb".into(), editor.paint_export_current);
+    ui.framed = editor.capture_key.map(|i| format!("input{}", i + 1));
     ui.visibility.clear();
     if editor.pending.is_some() {
         ui.visibility.insert("remove button".into(), false);
@@ -236,13 +271,8 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
                     &name_widget,
                     c.name.trim_start_matches("Name: "),
                 );
-                let keys = c
-                    .keys
-                    .iter()
-                    .map(|k| key_name(*k.get(k.len().saturating_sub(2)).unwrap_or(&0)))
-                    .collect::<Vec<_>>()
-                    .join(" / ");
-                text(&mut template, "control input", &keys);
+                let inputs: Vec<_> = c.keys.iter().map(|k| input_name(k)).collect();
+                text(&mut template, "control input", &inputs.join(" - "));
                 cell.template = Some(Arc::new(template));
                 cell.image.clear();
                 cell.label.clear();
@@ -344,22 +374,10 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
                 ui.values.insert("text box".into(), message.clone());
             }
             Dialog::Controller { .. } => {
-                ui.values.insert(
-                    "input1".into(),
-                    if editor.capture_key == Some(0) {
-                        "Press a key…".into()
-                    } else {
-                        key_name(editor.key_positive)
-                    },
-                );
-                ui.values.insert(
-                    "input2".into(),
-                    if editor.capture_key == Some(1) {
-                        "Press a key…".into()
-                    } else {
-                        key_name(editor.key_negative)
-                    },
-                );
+                for (i, record) in editor.control_inputs.iter().enumerate() {
+                    ui.values
+                        .insert(format!("input{}", i + 1), input_name(record));
+                }
             }
             Dialog::Connection => {
                 if let Some(index) = editor.selected
@@ -391,10 +409,8 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
                         c.name.trim_start_matches("Name: ").into(),
                     );
                     for (i, key) in c.keys.iter().enumerate() {
-                        ui.values.insert(
-                            format!("input{} key", i + 1),
-                            key_name(*key.get(key.len().saturating_sub(2)).unwrap_or(&0)),
-                        );
+                        ui.values
+                            .insert(format!("input{} key", i + 1), input_name(key));
                     }
                     ui.images.insert(
                         "control image".into(),
@@ -460,5 +476,36 @@ pub fn sync(editor: &Editor, catalog: &Catalog, assets: &mut LegacyAssets, ui: &
         )
     {
         assets.images.insert(editor.paint_texture.clone(), image);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_name;
+
+    #[test]
+    fn keys_are_named_as_in_the_original() {
+        for (code, name) in [
+            (0, ""),
+            (1, "Esc"),
+            (16, "Q"),
+            (28, "Enter"),
+            (40, "'"),
+            (43, "\\"),
+            (44, "Z"),
+            (53, "/"),
+            (57, "Space"),
+            (70, "ScrollLock"),
+            (72, "8 (numpad)"),
+            (83, ". (numpad)"),
+            (84, ""),
+            (184, "Alt (right)"),
+            (198, ""),
+            (200, "UpArrow"),
+            (211, "Delete"),
+            (237, ""),
+        ] {
+            assert_eq!(key_name(code), name, "{code}");
+        }
     }
 }

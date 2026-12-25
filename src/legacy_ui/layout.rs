@@ -607,6 +607,15 @@ impl Layout<'_> {
                 clip,
                 false,
             ),
+            "TextBox" if self.state.framed.as_deref() == Some(w.name()) => {
+                // Measured in the original: 4 pixels at the sides, 2 above and below.
+                let blue = [0.0, 0.0, 1.0, 1.0];
+                self.frame.pixels.border(r, 2.0, blue, clip);
+                for x in [r.min.x, r.max.x - 4.0] {
+                    let side = Rect::new(x, r.min.y, x + 4.0, r.max.y);
+                    self.frame.pixels.fill(side, blue, clip);
+                }
+            }
             "Placeholder" => {
                 if self.state.viewports.contains(w.name()) {
                     self.frame.pixels.clear(r.intersect(clip));

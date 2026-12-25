@@ -58,6 +58,34 @@ fn all_four_versions_keep_geometry_mounts_controls_and_high_binding_indices() {
 }
 
 #[test]
+fn joystick_records_survive_a_bot_round_trip_in_old_and_new_columns() {
+    use ra2_formats::bot_input::BotInput;
+    let dpad_up = BotInput::Joystick {
+        device: 0,
+        code: 48,
+    };
+    // `1 0 48 0` is what the original game wrote for D-pad up; 1.08 had no joystick column.
+    for (version, record) in [(12, "1 0 48 0"), (11, "1 0 48 0"), (8, "1 48 0")] {
+        let text = String::from_utf8(fixture(version, 2)).unwrap();
+        let bytes = text.replacen("\n0 0 10 0\n", &format!("\n{record}\n"), 1);
+        let robot = bot::decode(bytes.as_bytes()).unwrap();
+        assert_eq!(
+            BotInput::parse(&robot.controllers[0].keys[0]),
+            Some(dpad_up)
+        );
+        let saved = bot::encode(&robot).unwrap();
+        assert!(
+            String::from_utf8_lossy(&saved).contains(&format!("\n{record}\n")),
+            "BOT 1.{version:02} lost {record}"
+        );
+        assert_eq!(
+            bot::decode(&saved).unwrap().controllers[0].keys,
+            robot.controllers[0].keys
+        );
+    }
+}
+
+#[test]
 fn truncated_text_and_zero_quaternions_fail() {
     let bytes = fixture(12, 2);
     for end in 0..bytes.len() {

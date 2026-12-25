@@ -14,9 +14,45 @@ use arena_core::{
     *,
 };
 use bevy::prelude::*;
+use ra2_formats::bot_input::BotInput;
 use std::path::{Path, PathBuf};
 
 const ATTACH_ROTATION_STEP: f32 = std::f32::consts::PI / 12.0;
+
+pub(super) fn empty_inputs() -> [Vec<i32>; 2] {
+    [BotInput::EMPTY; 2].map(BotInput::record)
+}
+
+/// A press on an input field makes it wait for an input. A second one, or a press anywhere else,
+/// ends that.
+fn press_input(editor: &mut Editor, hover: &str) {
+    let field = ["input1", "input2"].iter().position(|name| *name == hover);
+    let waiting = field.filter(|field| editor.capture_key != Some(*field));
+    if editor.capture_key != waiting {
+        editor.capture_key = waiting;
+        editor.ui_revision += 1;
+    }
+}
+
+/// Gives the waiting field the next key or pad input. Delete empties it, as in the original.
+fn capture_input(editor: &mut Editor, field: usize, keys: &ButtonInput<KeyCode>) {
+    const DELETE: i32 = 211;
+    /// Esc, F1 to F4, F11, F12, Pause, Page Up, Page Down and backslash (0x442706).
+    const REFUSED: [i32; 11] = [1, 59, 60, 61, 62, 87, 88, 197, 201, 209, 43];
+    let mut codes = keys.get_just_pressed().filter_map(|key| dik(*key));
+    let key = codes.find(|code| !REFUSED.contains(code)).map(|code| {
+        if code == DELETE {
+            BotInput::EMPTY
+        } else {
+            BotInput::Key(code)
+        }
+    });
+    if let Some(input) = key.or_else(crate::gamepad::just_pressed) {
+        editor.control_inputs[field] = input.record();
+        editor.capture_key = None;
+        editor.ui_revision += 1;
+    }
+}
 
 fn new_control(
     editor: &mut Editor,
@@ -42,9 +78,7 @@ fn new_control(
         "new switch" => (2, "New Switch"),
         _ => (4, "New Button"),
     };
-    editor.key_native = [None, None];
-    editor.key_positive = 17;
-    editor.key_negative = 31;
+    editor.control_inputs = empty_inputs();
     editor.controller_kind = kind;
     ui.values.insert("control name".into(), label.into());
     editor.dialog = Some(Dialog::Controller {
@@ -304,8 +338,9 @@ pub fn load(editor: &mut Editor, path: &Path) -> Result<(), String> {
     robot.source_version = "1.12".into();
     for controller in &mut robot.controllers {
         for key in &mut controller.keys {
+            // Only the joystick column is new, so the device stays in front.
             if key.len() == 3 {
-                key.insert(0, 0);
+                key.insert(1, 0);
             }
         }
     }
@@ -546,22 +581,16 @@ fn dialog_ok(
                 .get("control name")
                 .cloned()
                 .unwrap_or_else(|| "New Control".into());
-            let positive = editor.key_positive;
-            let negative = editor.key_negative;
-            let native = editor.key_native.clone();
+            let inputs = editor.control_inputs.clone();
             editor.document.edit("Controller", |robot| {
                 let controller = Controller {
                     name: format!("Name: {name}"),
                     position,
                     kind,
-                    keys: if kind == 1 {
-                        vec![
-                            native[0].clone().unwrap_or_else(|| vec![0, 0, positive, 0]),
-                            native[1].clone().unwrap_or_else(|| vec![0, 0, negative, 0]),
-                        ]
-                    } else {
-                        vec![native[0].clone().unwrap_or_else(|| vec![0, 0, positive, 0])]
-                    },
+                    keys: inputs
+                        .into_iter()
+                        .take(if kind == 1 { 2 } else { 1 })
+                        .collect(),
                 };
                 if let Some(old) = robot
                     .controllers
@@ -713,7 +742,6 @@ fn activate(
     }
     if name == "cancel button" || name == "close button" {
         editor.dialog = None;
-        editor.capture_key = None;
         editor.exit_after_save = false;
         return Ok(());
     }
@@ -811,19 +839,10 @@ fn activate(
                 .find(|c| c.position == position)
         {
             let c = c.clone();
-            editor.key_native = [c.keys.first().cloned(), c.keys.get(1).cloned()];
-            editor.key_positive = c
-                .keys
-                .first()
-                .and_then(|k| k.get(k.len().saturating_sub(2)))
-                .copied()
-                .unwrap_or(17);
-            editor.key_negative = c
-                .keys
-                .get(1)
-                .and_then(|k| k.get(k.len().saturating_sub(2)))
-                .copied()
-                .unwrap_or(31);
+            editor.control_inputs = empty_inputs();
+            for (input, record) in editor.control_inputs.iter_mut().zip(c.keys) {
+                *input = record;
+            }
             ui.values.insert(
                 "control name".into(),
                 c.name.trim_start_matches("Name: ").into(),
@@ -1011,8 +1030,6 @@ fn activate(
             })?;
             editor.selected_controller = None;
         }
-        "input1" => editor.capture_key = Some(0),
-        "input2" => editor.capture_key = Some(1),
         "input1 map" | "Down Button" if name == "input1 map" || owner == "input1 map" => {
             editor.binding_actions[0] += 1
         }
@@ -1457,20 +1474,11 @@ pub(super) fn input(
             cancel_move(&mut editor);
         }
     }
-    if let Some(index) = editor.capture_key {
-        for key in keys.get_just_pressed() {
-            if let Some(code) = dik(*key) {
-                if index == 0 {
-                    editor.key_positive = code;
-                } else {
-                    editor.key_negative = code;
-                }
-                editor.key_native[index] = None;
-                editor.capture_key = None;
-                editor.ui_revision += 1;
-                break;
-            }
-        }
+    if mouse.just_pressed(MouseButton::Left) {
+        press_input(&mut editor, &ui.hover);
+    }
+    if let Some(field) = editor.capture_key {
+        capture_input(&mut editor, field, &keys);
     } else if ui.focused.is_empty() {
         let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
 
@@ -1960,7 +1968,7 @@ pub(super) fn input(
     }
 }
 
-/// Native keyboard slots are shared by the garage and Wiring action preview.
+/// Native input slots are shared by the garage, battles, the network and Wiring action preview.
 pub fn samples(
     robot: &arena_core::robot::RobotDefinition,
     keys: &ButtonInput<KeyCode>,
@@ -1972,17 +1980,16 @@ pub fn samples(
         .map(|c| {
             c.keys
                 .iter()
-                .map(|native| {
-                    let code = native
-                        .get(native.len().saturating_sub(2))
-                        .copied()
-                        .unwrap_or(-1);
-                    if !(enabled && native.first() == Some(&0)) {
-                        return 0.0;
-                    }
+                .map(|native| match BotInput::parse(native).filter(|_| enabled) {
                     // A key is the discrete case of an analog input; both feed the same slot.
-                    f32::from(keys.get_pressed().any(|k| dik(*k) == Some(code)))
-                        .max(crate::touch::analog(code))
+                    Some(BotInput::Key(code)) => {
+                        f32::from(keys.get_pressed().any(|k| dik(*k) == Some(code)))
+                            .max(crate::touch::analog(code))
+                    }
+                    Some(BotInput::Joystick { device, code }) => {
+                        crate::gamepad::level(device, code)
+                    }
+                    None => 0.0,
                 })
                 .collect()
         })
@@ -2251,6 +2258,96 @@ mod slot_tests {
         assert_eq!(robot.controllers[0].position, [1, 0]);
         assert_eq!(robot.controllers[1].position, [0, 0]);
         assert_eq!(robot.bindings[0].controller, [1, 0]);
+    }
+
+    #[test]
+    fn a_field_of_the_wiring_dialog_takes_one_input_as_in_the_original() {
+        use crate::gamepad::tests::{TURN, app_with_pad};
+        use bevy::ecs::system::RunSystemOnce;
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut app, _) = app_with_pad();
+        let settings = EngineSettings::default();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Editor>()
+            .init_resource::<super::super::fit_map::Cache>()
+            .init_resource::<Events>()
+            .init_resource::<legacy_ui::State>()
+            .init_resource::<Catalog>()
+            .init_resource::<LegacyAssets>()
+            .init_resource::<crate::ui_sound::Sounds>()
+            .insert_resource(Draft(settings.clone()))
+            .insert_resource(settings)
+            .insert_resource(Navigation {
+                page: Page::Workshop,
+                back: Page::TeamHQ,
+            })
+            .init_resource::<crate::Options>();
+        let world = app.world_mut();
+        world.spawn(crate::frontend::MenuCamera);
+        world.run_system_once(legacy_ui::setup).unwrap();
+        world
+            .run_system_once(super::super::viewport::setup)
+            .unwrap();
+
+        let press = |app: &mut App, hover: &str| {
+            app.world_mut().resource_mut::<legacy_ui::State>().hover = hover.into();
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.release(MouseButton::Left);
+            mouse.press(MouseButton::Left);
+            app.world_mut().run_system_once(input).unwrap();
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .clear();
+            app.world().resource::<Editor>().capture_key
+        };
+        let key = |app: &mut App, key| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(key);
+            app.world_mut().run_system_once(input).unwrap();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            let editor = app.world().resource::<Editor>();
+            editor.control_inputs.clone().map(|record| record[2])
+        };
+        assert_eq!(key(&mut app, KeyCode::KeyW), [0, 0]);
+        assert_eq!(press(&mut app, "input1"), Some(0));
+        assert_eq!(press(&mut app, "input2"), Some(1));
+        assert_eq!(key(&mut app, KeyCode::PageUp), [0, 0], "refused");
+        assert_eq!(key(&mut app, KeyCode::KeyW), [0, 17]);
+        assert_eq!(key(&mut app, KeyCode::KeyS), [0, 17]);
+        // The field itself, the control's name, and an empty part of the dialog.
+        for elsewhere in ["input2", "control name", ""] {
+            assert_eq!(press(&mut app, "input2"), Some(1));
+            assert_eq!(press(&mut app, elsewhere), None, "{elsewhere}");
+            assert_eq!(key(&mut app, KeyCode::KeyR), [0, 17]);
+        }
+        press(&mut app, "input2");
+        assert_eq!(key(&mut app, KeyCode::Delete), [0, 0]);
+    }
+
+    #[test]
+    fn an_old_bot_keeps_its_joystick_inputs() {
+        let mut old = arena_core::editor::Workshop::new().robot;
+        old.chassis.bottom = chassis::rectangle(600., 600.);
+        old.chassis.top = old.chassis.bottom.clone();
+        chassis::rebuild(&mut old.chassis).unwrap();
+        old.source_version = "1.08".into();
+        old.controllers.push(Controller {
+            name: "Name: Test".into(),
+            position: [0, 0],
+            kind: 1,
+            keys: vec![vec![1, 16, 0], vec![0, 57, 0]],
+        });
+        let path = std::env::temp_dir().join(format!("ra2-old-{}.bot", std::process::id()));
+        std::fs::write(&path, ra2_formats::bot::encode(&old).unwrap()).unwrap();
+        let mut editor = Editor::default();
+        load(&mut editor, &path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            editor.document.robot.controllers[0].keys,
+            [[1, 0, 16, 0], [0, 0, 57, 0]]
+        );
     }
 
     #[test]
