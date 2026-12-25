@@ -1,4 +1,5 @@
-use super::{is_on, while_on};
+use super::ID;
+use crate::plugins::{is_on, while_on};
 use crate::{
     frontend::{Navigation, Page},
     legacy_ui::{self, Events, State, UiEvent},
@@ -7,7 +8,6 @@ use crate::{
 };
 use bevy::prelude::*;
 
-pub(super) const ID: &str = "quick-import";
 const BUTTON: &str = "import button";
 
 pub(super) fn add(app: &mut App) {

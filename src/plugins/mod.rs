@@ -1,4 +1,4 @@
-mod quick_import;
+mod enhanced_menus;
 use crate::{
     Options,
     frontend::options::{PluginItem, PluginList},
@@ -15,11 +15,11 @@ struct Registered {
 }
 const REGISTRY: &[Registered] = &[Registered {
     item: PluginItem {
-        id: quick_import::ID,
-        name: "Quick Import",
+        id: enhanced_menus::ID,
+        name: "Enhanced Menus",
         description: "Import Bot fills an empty slot without selecting it",
     },
-    add: quick_import::add,
+    add: enhanced_menus::add,
 }];
 
 fn is_on(id: &str, settings: &EngineSettings, options: &Options) -> bool {
@@ -148,8 +148,8 @@ mod tests {
     fn the_boundary_test_sees_every_way_to_name_the_layer() {
         for code in [
             "use crate::plugins::PluginLayer;",
-            "crate::plugins::quick_import::ID",
-            "if settings.plugins.contains(\"quick-import\") {",
+            "crate::plugins::enhanced_menus::ID",
+            "if settings.plugins.contains(\"enhanced-menus\") {",
             "app.add_plugins(PluginLayer)",
         ] {
             assert!(names_the_layer(code), "{code}");
