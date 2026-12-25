@@ -237,7 +237,7 @@ impl Scene {
         }
             single!(First, PreUpdate, Update, PostUpdate, Last);
         }
-        let mut sim = RapierContextSimulation::default();
+        let mut sim = arena_runtime::physics::simulation();
         sim.integration_parameters = source.integration;
         let mut config = source.configuration;
         config.physics_pipeline_active = true;
@@ -390,7 +390,7 @@ impl Scene {
                 RapierImpulseJointHandle,
             )>();
         }
-        let mut sim = RapierContextSimulation::default();
+        let mut sim = arena_runtime::physics::simulation();
         sim.integration_parameters = self.source.integration;
         w.entity_mut(self.context).insert((
             sim,
