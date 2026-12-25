@@ -245,6 +245,7 @@ pub fn rebuild(chassis: &mut Chassis) -> Result<(), String> {
         two_sided: false,
         texture: Some(texture),
         opacity_texture: None,
+        light_map: None,
         submaterials: BTreeMap::new(),
     };
     let model = Model {
@@ -258,6 +259,7 @@ pub fn rebuild(chassis: &mut Chassis) -> Result<(), String> {
             faces,
             material: 0,
             uv_channels: BTreeMap::new(),
+            colors: None,
         }],
         ..Default::default()
     };

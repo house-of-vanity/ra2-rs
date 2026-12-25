@@ -1,7 +1,8 @@
 //! GMI v3. Known records are consumed by schema, not by their unreliable length fields.
 //! Unknown record types fail with a byte offset; we never guess where a next record begins.
 use crate::{
-    ImportReport, ImportedModel, SourceExtension, geometry, properties, reflect, right_handed,
+    ImportReport, ImportedModel, SourceExtension, geometry, has_file, properties, reflect,
+    right_handed,
 };
 use arena_core::*;
 use std::collections::BTreeMap;
@@ -206,6 +207,11 @@ impl Reader<'_> {
                 .iter()
                 .find(|(kind, _)| *kind == 6)
                 .map(|(_, t)| t.clone());
+            // 3ds Max calls slot 5 self-illumination. The arenas keep their light maps there.
+            let light_map = textures
+                .iter()
+                .find(|(kind, t)| *kind == 5 && has_file(t))
+                .map(|(_, t)| t.clone());
             if materials
                 .insert(
                     id,
@@ -216,6 +222,7 @@ impl Reader<'_> {
                         two_sided,
                         texture,
                         opacity_texture,
+                        light_map,
                         submaterials,
                     },
                 )
@@ -331,13 +338,17 @@ impl Reader<'_> {
             }
         }
         self.context = format!("mesh {name}: vertex colors");
-        for _ in 0..color_count {
-            self.vector()?;
-        }
+        let mut colors = None;
         if color_count > 0 {
-            for _ in 0..face_count {
-                self.indices(color_count)?;
+            let mut vertices = Vec::with_capacity(color_count);
+            for _ in 0..color_count {
+                vertices.push(self.vector()?.to_array());
             }
+            let mut faces = Vec::with_capacity(face_count);
+            for _ in 0..face_count {
+                faces.push(self.indices(color_count)?);
+            }
+            colors = Some(VertexColors { vertices, faces });
         }
         let mut faces = vec![];
         self.context = format!("mesh {name}: normals");
@@ -378,6 +389,7 @@ impl Reader<'_> {
             faces,
             material: material_id.max(0) as usize,
             uv_channels,
+            colors,
         })
     }
     fn bodies(&mut self, depth: usize) -> Result<Vec<Body>> {

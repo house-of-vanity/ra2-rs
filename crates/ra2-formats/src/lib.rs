@@ -128,6 +128,11 @@ fn geometry(value: u32) -> CollisionGeometry {
     }
 }
 
+/// The exporter writes an empty name or "(null)" for a texture slot without a file.
+fn has_file(texture: &Texture) -> bool {
+    !matches!(texture.file.as_str(), "" | "(null)")
+}
+
 fn properties(text: &str) -> std::collections::BTreeMap<String, String> {
     let mut fields = std::collections::BTreeMap::new();
     for line in text.lines() {

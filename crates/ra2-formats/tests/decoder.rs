@@ -29,7 +29,30 @@ fn tm(name: &str) -> Vec<u8> {
     }
     chunk(17, 2, out)
 }
+fn texture(file: &str, kind: u32, channel: u32) -> Vec<u8> {
+    let mut out = vec![];
+    for s in ["map", "Bitmap", file] {
+        string(&mut out, s);
+    }
+    float(&mut out, 1.0);
+    int(&mut out, kind);
+    int(&mut out, 4);
+    for f in [0.0, 0.0, 2.0, 3.0, 0.5, 0.0, 0.0, 0.0, 0.0] {
+        float(&mut out, f);
+    }
+    int(&mut out, 1);
+    float(&mut out, 0.0);
+    for n in [0, 0, 0, channel, 0] {
+        int(&mut out, n);
+    }
+    chunk(15, 4, out)
+}
 fn fixture() -> Vec<u8> {
+    fixture_with(&[], false)
+}
+/// More textures for the material, as (file, slot, UV channel), and colors for the mesh.
+fn fixture_with(textures: &[(&str, u32, u32)], colors: bool) -> Vec<u8> {
+    let more_textures = textures;
     let mut out = b"GMI".to_vec();
     for n in [3, 1, 0, 15] {
         int(&mut out, n);
@@ -41,24 +64,13 @@ fn fixture() -> Vec<u8> {
     }
     out.extend(chunk(1, 2, scene));
 
-    let mut texture = vec![];
-    for s in ["diffuse", "Bitmap", "fixture.bmp"] {
-        string(&mut texture, s);
-    }
-    float(&mut texture, 1.0);
-    int(&mut texture, 1);
-    int(&mut texture, 4);
-    for f in [0.0, 0.0, 2.0, 3.0, 0.5, 0.0, 0.0, 0.0, 0.0] {
-        float(&mut texture, f);
-    }
-    int(&mut texture, 1);
-    float(&mut texture, 0.0);
-    for n in [0, 0, 0, 1, 0] {
-        int(&mut texture, n);
-    }
+    let texture_count = 1 + more_textures.len() as u32;
     let mut textures = vec![];
-    int(&mut textures, 1);
-    textures.extend(chunk(15, 4, texture));
+    int(&mut textures, texture_count);
+    textures.extend(texture("fixture.bmp", 1, 1));
+    for &(file, kind, channel) in more_textures {
+        textures.extend(texture(file, kind, channel));
+    }
     let mut material = vec![];
     int(&mut material, 0);
     string(&mut material, "test");
@@ -74,7 +86,7 @@ fn fixture() -> Vec<u8> {
     float(&mut material, 0.0);
     int(&mut material, 0);
     int(&mut material, 1);
-    int(&mut material, 1);
+    int(&mut material, texture_count);
     material.extend(chunk(14, 2, textures));
     int(&mut material, 0);
     let mut materials = vec![];
@@ -83,7 +95,7 @@ fn fixture() -> Vec<u8> {
     out.extend(chunk(7, 2, materials));
 
     let mut mesh = vec![];
-    for n in [0, 3, 1, 3, 0, 0] {
+    for n in [0, 3, 1, 3, if colors { 2 } else { 0 }, 0] {
         int(&mut mesh, n);
     }
     for f in [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
@@ -99,6 +111,14 @@ fn fixture() -> Vec<u8> {
     for n in [0, 1, 2, 0] {
         int(&mut mesh, n);
     } // UV face + no additional channels
+    if colors {
+        for f in [1.0, 0.5, 0.0, 0.0, 0.0, 1.0] {
+            float(&mut mesh, f);
+        }
+        for n in [1, 0, 0] {
+            int(&mut mesh, n);
+        }
+    }
     for _ in 0..4 {
         for f in [0.0, 1.0, 0.0] {
             float(&mut mesh, f);
@@ -184,13 +204,106 @@ fn binary_geometry_transforms_uv_materials_physics_and_attachments() {
 
 #[test]
 fn every_truncated_prefix_fails_without_panicking() {
-    let bytes = fixture();
+    let bytes = fixture_with(&[("light.bmp", 5, 2)], true);
     for end in 0..bytes.len() {
         assert!(
             GmfDecoder.decode(&bytes[..end]).is_err(),
             "Accepted prefix {end}"
         );
     }
+}
+
+#[test]
+fn binary_light_maps_and_vertex_colors() {
+    let decode = |textures: &[_], colors| {
+        let bytes = fixture_with(textures, colors);
+        GmfDecoder.decode(&bytes).unwrap().model
+    };
+    let model = decode(&[("light.bmp", 5, 2)], true);
+    let map = model.materials[&0].light_map.as_ref().unwrap();
+    assert_eq!((map.file.as_str(), map.channel), ("light.bmp", 2));
+    assert_eq!(map.scale.to_array(), [2.0, 3.0]);
+    let colors = model.objects[0].colors.as_ref().unwrap();
+    assert_eq!(colors.vertices, [[1.0, 0.5, 0.0], [0.0, 0.0, 1.0]]);
+    assert_eq!(colors.faces, [[1, 0, 0]]);
+
+    // The Octagon's crowd has the slot, but no file in it.
+    for empty in ["", "(null)"] {
+        let model = decode(&[(empty, 5, 1)], false);
+        assert!(model.materials[&0].light_map.is_none());
+        assert!(model.objects[0].colors.is_none());
+    }
+}
+
+#[test]
+fn ascii_light_maps_and_vertex_colors() {
+    let decode = |file: &str| {
+        let text = format!(
+            "GMA
+*GABRIEL_ASCIIEXPORT 3
+*MATERIAL_LIST
+{{
+*MATERIAL
+{{
+*MATERIAL_REF_NO 0
+*TEXTURE_LIST
+{{
+*TEXTURE
+{{
+*BITMAP {file}
+*MAP_SELFILLUM
+*UVW_U_OFFSET 0.25
+*UVW_V_OFFSET 0.5
+*UVW_U_TILING 2.0
+*UVW_V_TILING 3.0
+*BITMAP_MAP_CHANNEL 2
+}}
+}}
+}}
+}}
+*OBJECT_LIST
+{{
+*GEOMOBJECT
+{{
+*NODE_NAME floor
+*MESH
+{{
+*MESH_NUMVERTEX 3
+*MESH_VERTEX_LIST
+{{
+*MESH_VERTEX 0 0 0 0
+*MESH_VERTEX 1 1 0 0
+*MESH_VERTEX 2 0 0 1
+}}
+*MESH_FACE_LIST
+{{
+*MESH_FACE 0 A: 0 B: 1 C: 2 *MESH_MTLID 0
+}}
+*MESH_CVERTLIST
+{{
+*MESH_VERTCOL 0 1.0 0.5 0.0
+*MESH_VERTCOL 1 0.0 0.0 1.0
+}}
+*MESH_CFACELIST
+{{
+*MESH_CFACE 0 1 0 0
+}}
+}}
+}}
+}}
+"
+        );
+        GmfDecoder.decode(text.as_bytes()).unwrap().model
+    };
+    let model = decode("Floor Light Map.bmp");
+    let map = model.materials[&0].light_map.as_ref().unwrap();
+    assert_eq!((map.file.as_str(), map.channel), ("Floor Light Map.bmp", 2));
+    assert_eq!(map.offset.to_array(), [0.25, 0.5]);
+    assert_eq!(map.scale.to_array(), [2.0, 3.0]);
+    let colors = model.objects[0].colors.as_ref().unwrap();
+    assert_eq!(colors.vertices, [[1.0, 0.5, 0.0], [0.0, 0.0, 1.0]]);
+    assert_eq!(colors.faces, [[1, 0, 0]]);
+    assert!(decode("(null)").materials[&0].light_map.is_none());
 }
 
 #[test]

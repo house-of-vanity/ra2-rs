@@ -139,6 +139,7 @@ pub fn run(options: Options) {
         shutdown::ShutdownPlugin,
         FrameTimeDiagnosticsPlugin::new(120),
         RapierDiagnosticsPlugin::default().in_schedule(FixedUpdate),
+        arena_runtime::baked_light::BakedLightPlugin,
         frontend::FrontendPlugin,
         ui_sound::UiSoundPlugin,
         legacy_ui::LegacyUiPlugin,

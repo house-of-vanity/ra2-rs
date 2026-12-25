@@ -464,6 +464,7 @@ mod tests {
             ],
             material: 0,
             uv_channels: Default::default(),
+            colors: None,
         });
         let mut mesh = DentMesh::from_model(&model, 0.35).unwrap();
         mesh.bounds.0.y = 0.0;

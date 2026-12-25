@@ -316,6 +316,7 @@ mod tests {
                 faces: vec![],
                 material: 0,
                 uv_channels: Default::default(),
+                colors: None,
             });
         }
         model.attachments.push(Attachment {

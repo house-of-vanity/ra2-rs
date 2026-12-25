@@ -39,13 +39,18 @@ pub(crate) fn environment(
     let visual = render::prepare_model(
         &model,
         &source,
-        &RenderSettings::default(),
+        &RenderSettings::arena(),
         &mut cache,
         meshes,
         materials,
         images,
     )?
-    .spawn_on_layer(commands, "Original test garage", Transform::default(), 9);
+    .spawn_on_layer(
+        commands,
+        "Original test garage",
+        Transform::default(),
+        ARENA_LAYER,
+    );
     let boundary = model
         .object("h_box")
         .ok_or("Garage boundary mesh is missing")?;
@@ -153,13 +158,18 @@ pub(crate) fn obstacles(
         let visual = render::prepare_model(
             &display,
             &source,
-            &RenderSettings::default(),
+            &RenderSettings::arena(),
             &mut cache,
             meshes,
             materials,
             images,
         )?
-        .spawn_on_layer(commands, "Obstacle display", Transform::default(), 9);
+        .spawn_on_layer(
+            commands,
+            "Obstacle display",
+            Transform::default(),
+            ARENA_LAYER,
+        );
         commands.entity(visual).insert(ChildOf(entity));
         entities.push(entity);
     }

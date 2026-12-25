@@ -201,13 +201,18 @@ fn spawn_inner(
     let visual = render::prepare_model(
         &display,
         &source,
-        &RenderSettings::default(),
+        &RenderSettings::arena(),
         &mut cache,
         meshes,
         materials,
         images,
     )?
-    .spawn_on_layer(commands, &descriptor.name, Transform::default(), LAYER);
+    .spawn_on_layer(
+        commands,
+        &descriptor.name,
+        Transform::default(),
+        ARENA_LAYER,
+    );
     commands.entity(visual).insert(ChildOf(root));
     let mut entities = BTreeMap::<String, Entity>::new();
     let mut bodies = BTreeMap::new();
@@ -336,13 +341,13 @@ fn spawn_inner(
             let display = render::prepare_model(
                 &part,
                 &source,
-                &RenderSettings::default(),
+                &RenderSettings::arena(),
                 &mut cache,
                 meshes,
                 materials,
                 images,
             )?
-            .spawn_on_layer(commands, &body.name, Transform::default(), LAYER);
+            .spawn_on_layer(commands, &body.name, Transform::default(), ARENA_LAYER);
             commands.entity(display).insert(ChildOf(id));
         }
     }
