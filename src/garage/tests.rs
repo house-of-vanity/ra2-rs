@@ -42,7 +42,7 @@ pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
         .spawn((
             GarageContext,
             RapierContextSimulation::default(),
-            RapierConfiguration::new(1.0),
+            crate::gameplay::physics(),
         ))
         .id();
     let camera = app.world_mut().spawn_empty().id();
@@ -1081,6 +1081,38 @@ fn garage_destroyed_wheel_detaches_once_without_mutating_blueprint() {
             saved
         );
     }
+}
+
+#[test]
+fn matches_and_the_test_garage_fall_as_fast_as_the_original() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    world.insert_resource(crate::Options {
+        smoke_test: false,
+        config: "@embedded".into(),
+        game_dir: "/missing".into(),
+        settings_file: default(),
+        editor: false,
+        editor_file: None,
+        editor_smoke_test: false,
+        workshop_check: false,
+        exhibition_check: false,
+        multiplayer_check: false,
+        destruction: false,
+        destruction_check: false,
+        damage_demo: false,
+        damage_check: false,
+    });
+    world.insert_resource(crate::config::Config::load(Path::new("@embedded")).unwrap());
+    world.init_resource::<Assets<Image>>();
+    world.init_resource::<crate::battle::Session>();
+    world.init_resource::<crate::editor::catalog::Catalog>();
+    world.init_resource::<legacy_ui::assets::LegacyAssets>();
+    world.run_system_once(setup).unwrap();
+    world.run_system_once(crate::battle::setup).unwrap();
+    let mut contexts = world.query::<&RapierConfiguration>();
+    let gravity: Vec<_> = contexts.iter(&world).map(|c| c.gravity).collect();
+    assert_eq!(gravity, [Vec3::NEG_Y * 12.; 2]);
 }
 
 #[test]

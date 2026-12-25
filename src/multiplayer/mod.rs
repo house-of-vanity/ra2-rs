@@ -592,6 +592,7 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
     }
     let mut physics = blake3::Hasher::new();
     physics.update(format!("{:?}", config.garage).as_bytes());
+    physics.update(&crate::gameplay::GRAVITY.to_le_bytes());
     for code in [
         include_str!("../gameplay/drive.rs"),
         include_str!("../gameplay/tyres.rs"),
