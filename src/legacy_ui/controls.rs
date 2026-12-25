@@ -21,7 +21,7 @@ pub fn node(kind: &str, name: &str, rect: [f32; 4], children: Vec<Widget>) -> Wi
 pub fn set(w: &mut Widget, key: &str, value: impl ToString) {
     w.fields.insert(key.into(), vec![value.to_string()]);
 }
-pub(super) fn decorated<'a>(w: &'a Widget, name: &str) -> Option<&'a Widget> {
+pub(crate) fn decorated<'a>(w: &'a Widget, name: &str) -> Option<&'a Widget> {
     if std::iter::successors(Some(w), |w| w.wrapped.as_deref()).any(|w| w.name() == name) {
         return Some(w);
     }

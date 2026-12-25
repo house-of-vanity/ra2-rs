@@ -104,6 +104,7 @@ impl Plugin for FrontendPlugin {
         .insert_resource(Draft(settings))
         .init_resource::<options::OptionsUi>()
         .init_resource::<options::Tab>()
+        .init_resource::<options::PluginList>()
         .init_resource::<pause::PauseUi>()
         .add_systems(
             Update,
