@@ -24,6 +24,8 @@ mod workshop_check;
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(any(target_os = "android", target_os = "macos", test))]
+mod unzip;
 
 use bevy::{diagnostic::FrameTimeDiagnosticsPlugin, prelude::*};
 use bevy_rapier3d::prelude::*;

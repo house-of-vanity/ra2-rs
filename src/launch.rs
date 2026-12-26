@@ -5,6 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(target_os = "macos", test))]
+mod import;
+#[cfg(target_os = "macos")]
+mod macos;
+
 pub(crate) const USAGE: &str = concat!(
     "Usage: ",
     env!("CARGO_PKG_NAME"),
@@ -25,13 +30,25 @@ struct Locations {
     cwd: PathBuf,
     executable: Option<PathBuf>,
     environment_game: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
+    can_prompt: bool,
 }
 impl Locations {
     fn current() -> Result<Self, String> {
+        let executable = std::env::current_exe().ok();
         Ok(Self {
             cwd: std::env::current_dir()
                 .map_err(|e| format!("Cannot read current directory: {e}"))?,
-            executable: std::env::current_exe().ok(),
+            #[cfg(target_os = "macos")]
+            can_prompt: {
+                use std::io::IsTerminal;
+                macos_picker_allowed(
+                    executable.as_deref(),
+                    std::io::stdin().is_terminal(),
+                    std::env::args_os().len(),
+                )
+            },
+            executable,
             environment_game: std::env::var_os("RA2_GAME_DIR")
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from),
@@ -44,7 +61,7 @@ impl Locations {
             self.cwd.join(path)
         }
     }
-    fn game_root(&self, explicit: Option<PathBuf>, required: bool) -> Result<PathBuf, String> {
+    fn game_root(&self, explicit: Option<PathBuf>) -> Result<PathBuf, String> {
         if let Some(path) = explicit.or_else(|| self.environment_game.clone()) {
             let path = self.absolute(&path);
             return validate_game(&path);
@@ -77,8 +94,9 @@ impl Locations {
         if let Some(path) = candidates.into_iter().find(|p| is_game(p)) {
             return validate_game(&path);
         }
-        if !required {
-            return Ok(self.cwd.clone());
+        #[cfg(target_os = "macos")]
+        if self.can_prompt {
+            return macos::choose_game_files();
         }
         let app = env!("CARGO_PKG_NAME");
         Err(format!(
@@ -87,22 +105,30 @@ impl Locations {
     }
 }
 fn install_directory(executable: &Path) -> Option<&Path> {
+    bundle_parent(executable).or_else(|| executable.parent())
+}
+fn bundle_parent(executable: &Path) -> Option<&Path> {
     let directory = executable.parent()?;
-    if directory.ends_with("Contents/MacOS")
-        && let Some(bundle) = directory.parent().and_then(Path::parent)
-        && bundle.extension().is_some_and(|ext| ext == "app")
-    {
-        return bundle.parent();
+    let bundle = directory.parent()?.parent()?;
+    if directory.ends_with("Contents/MacOS") && bundle.extension().is_some_and(|ext| ext == "app") {
+        bundle.parent()
+    } else {
+        None
     }
-    Some(directory)
+}
+#[cfg(any(target_os = "macos", test))]
+fn macos_picker_allowed(executable: Option<&Path>, terminal: bool, argc: usize) -> bool {
+    argc == 1 && (terminal || executable.and_then(bundle_parent).is_some())
 }
 fn is_game(path: &Path) -> bool {
-    ["Components.cfz", "RA2.cfz"]
-        .iter()
-        .all(|n| path.join(n).is_file())
-        && ["UI", "Components", "Arenas"]
-            .iter()
-            .all(|n| path.join(n).is_dir())
+    // The Mac sandbox can allow metadata lookup without granting read access.
+    ["Components.cfz", "RA2.cfz"].iter().all(|name| {
+        let file = path.join(name);
+        file.is_file() && (!cfg!(target_os = "macos") || std::fs::File::open(file).is_ok())
+    }) && ["UI", "Components", "Arenas"].iter().all(|name| {
+        let dir = path.join(name);
+        dir.is_dir() && (!cfg!(target_os = "macos") || std::fs::read_dir(dir).is_ok())
+    })
 }
 fn validate_game(path: &Path) -> Result<PathBuf, String> {
     if !is_game(path) {
@@ -180,7 +206,7 @@ impl Options {
                 _ => return Err(format!("Unknown argument: {}", arg.to_string_lossy())),
             }
         }
-        o.game_dir = locations.game_root(game, true)?;
+        o.game_dir = locations.game_root(game)?;
         o.settings_file = settings.unwrap_or_else(|| o.game_dir.join(".ra2-rs/settings.ron"));
         Ok(o)
     }
@@ -191,9 +217,9 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    struct Sandbox(PathBuf);
+    pub(super) struct Sandbox(pub(super) PathBuf);
     impl Sandbox {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let p = std::env::temp_dir().join(format!(
                 "ra2-launch-{}-{}",
                 std::process::id(),
@@ -202,7 +228,7 @@ mod tests {
             std::fs::create_dir_all(&p).unwrap();
             Self(std::fs::canonicalize(p).unwrap())
         }
-        fn game(&self, name: impl AsRef<Path>) -> PathBuf {
+        pub(super) fn game(&self, name: impl AsRef<Path>) -> PathBuf {
             let p = self.0.join(name);
             for d in ["UI", "Components", "Arenas"] {
                 std::fs::create_dir_all(p.join(d)).unwrap();
@@ -217,6 +243,8 @@ mod tests {
                 cwd: self.0.clone(),
                 executable: Some(self.0.join("engine/ra2-rs")),
                 environment_game: None,
+                #[cfg(target_os = "macos")]
+                can_prompt: false,
             }
         }
     }
@@ -298,6 +326,35 @@ mod tests {
         let sibling = s.game("Install/RobotArena2");
         paths.executable = Some(s.0.join("Install/ra2-rs.app/Contents/MacOS/ra2-rs"));
         assert_eq!(parse(&[], &paths).unwrap().game_dir, sibling);
+    }
+    #[test]
+    fn mac_picker_needs_an_interactive_launch_without_arguments() {
+        let app = Some(Path::new("BobotArena2.app/Contents/MacOS/ra2-rs"));
+        let binary = Some(Path::new("bin/ra2-rs"));
+        assert!(macos_picker_allowed(app, false, 1));
+        assert!(macos_picker_allowed(binary, true, 1));
+        assert!(!macos_picker_allowed(binary, false, 1));
+        assert!(!macos_picker_allowed(binary, true, 2));
+        assert!(!macos_picker_allowed(app, false, 2));
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn automatic_search_skips_a_visible_but_unreadable_installation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let s = Sandbox::new();
+        let nearby = s.game("engine/RobotArena2");
+        let accessible = s.game("RobotArena2");
+        let paths = s.locations();
+        assert_eq!(parse(&[], &paths).unwrap().game_dir, nearby);
+        for name in ["RA2.cfz", "UI"] {
+            let entry = nearby.join(name);
+            let original = entry.metadata().unwrap().permissions();
+            std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0)).unwrap();
+            let result = parse(&[], &paths);
+            std::fs::set_permissions(&entry, original).unwrap();
+            assert_eq!(result.unwrap().game_dir, accessible);
+        }
     }
     #[test]
     fn missing_and_invalid_games_fail_before_engine_startup() {
