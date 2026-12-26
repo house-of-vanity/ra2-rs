@@ -18,6 +18,62 @@ pub struct FrozenRobot {
     pub models: Vec<ResolvedComponent>,
 }
 
+/// Some exporters write a hinge output's mesh in the output's own coordinates and leave out
+/// its node transform, but keep its sockets in model space. Drawn as is, the mesh sits at the
+/// component origin, away from its hinge. Move the mesh and its sockets onto the pivot.
+/// A mesh that already reaches the pivot is in model space and stays where it is.
+fn seat_local_hinge_outputs(model: &Model, master: &str) -> Option<Model> {
+    let mut seated: Option<Model> = None;
+    for joint in &model.joints {
+        let is_output = |name: &str| name.eq_ignore_ascii_case(&joint.bodies[1]);
+        if !matches!(joint.kind, JointKind::Hinge { .. })
+            || !joint.bodies[0].eq_ignore_ascii_case(master)
+        {
+            continue;
+        }
+        let (Some(body), Some(mesh)) = (
+            model.bodies.iter().position(|b| is_output(&b.name)),
+            model.objects.iter().find(|o| is_output(&o.name)),
+        ) else {
+            continue;
+        };
+        let origin = model.bodies[body].transform.w_axis.truncate();
+        let hosted = |a: &Attachment| a.properties.get("host").is_some_and(|h| is_output(h));
+        if origin == Vec3::ZERO
+            || model.bodies[body].transform != Mat4::from_translation(origin)
+            || mesh.transform != Mat4::IDENTITY
+            || reaches(mesh, joint.pivot)
+            || !model.attachments.iter().any(hosted)
+        {
+            continue;
+        }
+        let proxy = &model.bodies[body].proxy;
+        let pivot = Mat4::from_translation(joint.pivot);
+        let result = seated.get_or_insert_with(|| model.clone());
+        result.bodies[body].transform = pivot;
+        for object in &mut result.objects {
+            if object.transform == Mat4::IDENTITY
+                && (is_output(&object.name) || object.name == *proxy)
+            {
+                object.transform = pivot;
+            }
+        }
+        for socket in result.attachments.iter_mut().filter(|a| hosted(a)) {
+            socket.transform.w_axis += (joint.pivot - origin).extend(0.);
+        }
+    }
+    seated
+}
+
+fn reaches(object: &Object, point: Vec3) -> bool {
+    let (min, max) = object
+        .positions()
+        .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(min, max), p| {
+            (min.min(p), max.max(p))
+        });
+    point.cmpge(min - 0.01).all() && point.cmple(max + 0.01).all()
+}
+
 /// Convert display/proxy geometry into the master body's rigid frame. Native
 /// component geometry is attached to that body; its export TM is not a second
 /// body rotation. Attachment records already describe connector-local frames.
@@ -41,15 +97,16 @@ pub fn bind_model(model: &Model, definition: &ComponentDefinition) -> Option<Mod
             .copied()
             .find(|b| b.name.eq_ignore_ascii_case(definition.value("master")))
     }?;
+    let seated = seat_local_hinge_outputs(model, &master.name);
     // Scale belongs to the mesh, not the rigid mounting frame. In particular the
     // shipped long round extender has a non-unit master-node Y scale.
     let (_, rotation, translation) = master.transform.to_scale_rotation_translation();
     let frame = Mat4::from_rotation_translation(rotation.normalize(), translation);
     if frame.abs_diff_eq(Mat4::IDENTITY, 0.00001) {
-        return None;
+        return seated;
     }
     let inverse = frame.inverse();
-    let mut result = model.clone();
+    let mut result = seated.unwrap_or_else(|| model.clone());
     for object in &mut result.objects {
         object.transform = inverse * object.transform;
     }
@@ -285,9 +342,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn component_geometry_uses_master_frame_without_changing_connectors_or_source_data() {
-        let frame = Mat4::from_rotation_x(0.7) * Mat4::from_translation(Vec3::new(0.2, 0.3, 0.4));
+    fn model_with_master(frame: Mat4) -> Model {
         let mut model = Model::default();
         model.bodies.push(Body {
             name: "master".into(),
@@ -303,6 +358,79 @@ mod tests {
             restitution: 0.0,
             children: vec![],
         });
+        model
+    }
+
+    #[test]
+    fn a_local_hinge_output_moves_onto_its_pivot_with_its_proxy_and_sockets() {
+        let mut model = model_with_master(Mat4::IDENTITY);
+        let (origin, pivot, offset) = (Vec3::Z * 3.0, Vec3::X, Vec3::Y * 0.1);
+        let mut output = model.bodies[0].clone();
+        output.name = "output".into();
+        output.proxy = "output proxy".into();
+        output.transform = Mat4::from_translation(origin);
+        model.bodies.push(output);
+        model.joints.push(ModelJoint {
+            name: "joint".into(),
+            bodies: ["master".into(), "output".into()],
+            pivot,
+            axis: Vec3::Z,
+            kind: JointKind::Hinge {
+                limited: false,
+                friction: 0.,
+                limits: [0.; 2],
+            },
+        });
+        for name in ["output", "output proxy"] {
+            model.objects.push(Object {
+                name: name.into(),
+                visible: true,
+                parent: None,
+                transform: Mat4::IDENTITY,
+                vertices: vec![Vec3::ZERO, Vec3::Y],
+                faces: vec![],
+                material: 0,
+                uv_channels: Default::default(),
+            });
+        }
+        model.attachments.push(Attachment {
+            name: "connector".into(),
+            transform: Mat4::from_translation(origin + offset),
+            properties: [("host".into(), "OUTPUT".into())].into(),
+        });
+        let definition = ComponentDefinition::parse("");
+
+        let bound = bind_model(&model, &definition).unwrap();
+        let seat = Mat4::from_translation(pivot);
+        assert_eq!(bound.bodies[1].transform, seat);
+        assert!(bound.objects.iter().all(|o| o.transform == seat));
+        assert_eq!(
+            bound.attachments[0].transform,
+            Mat4::from_translation(pivot + offset)
+        );
+        assert!(bind_model(&bound, &definition).is_none());
+
+        // The same holds for a component whose master body has a frame of its own.
+        let mut offset_master = model.clone();
+        offset_master.bodies[0].transform = Mat4::from_translation(Vec3::Y);
+        let bound = bind_model(&offset_master, &definition).unwrap();
+        assert_eq!(
+            bound.objects[0].transform,
+            Mat4::from_translation(bound.joints[0].pivot)
+        );
+
+        // A node transform, or a mesh that already reaches the hinge, means model space.
+        let mut placed = model.clone();
+        placed.objects[0].transform = placed.bodies[1].transform;
+        assert!(bind_model(&placed, &definition).is_none());
+        model.objects[0].vertices.push(pivot);
+        assert!(bind_model(&model, &definition).is_none());
+    }
+
+    #[test]
+    fn component_geometry_uses_master_frame_without_changing_connectors_or_source_data() {
+        let frame = Mat4::from_rotation_x(0.7) * Mat4::from_translation(Vec3::new(0.2, 0.3, 0.4));
+        let mut model = model_with_master(frame);
         for (name, local) in [
             ("master", Mat4::IDENTITY),
             ("proxy", Mat4::from_translation(Vec3::X)),
