@@ -4,6 +4,8 @@ pub(crate) mod check;
 mod contacts;
 pub(crate) mod prediction;
 mod service;
+#[cfg(test)]
+mod start_tests;
 mod ui;
 pub(crate) mod world;
 use crate::{

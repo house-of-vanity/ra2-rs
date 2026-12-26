@@ -385,6 +385,14 @@ pub(crate) fn clear(session: &mut Session, commands: &mut Commands) {
     session.presentation = default();
     session.intro_cue = 0;
 }
+
+pub(crate) fn starts_as_computer(
+    net: Option<&crate::multiplayer::Multiplayer>,
+    slot: usize,
+) -> bool {
+    net.map_or(slot != 0, |net| net.computer_slot(slot))
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn lifecycle(
     mut commands: Commands,
@@ -393,6 +401,7 @@ pub(crate) fn lifecycle(
     catalog: Res<crate::editor::catalog::Catalog>,
     config: Res<crate::config::Config>,
     keys: Res<ButtonInput<KeyCode>>,
+    net: Option<Res<crate::multiplayer::Multiplayer>>,
     mut cameras: Query<(&mut Camera, &mut Transform), With<MatchCamera>>,
     poses: Query<&Transform, (With<RobotBody>, Without<MatchCamera>)>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -447,6 +456,7 @@ pub(crate) fn lifecycle(
             s.environment = loaded.entities;
             s.hazards_runtime = loaded.traps;
             s.arena_state = loaded.state;
+            let network = net.as_deref().filter(|_| s.network);
             for (i, entry) in entries {
                 let mut robot = RobotInstance::new(i as u32 + 1, s.context, config.garage.clone());
                 robot.layer = LAYER;
@@ -457,6 +467,11 @@ pub(crate) fn lifecycle(
                     i
                 };
                 robot.placement = Some(loaded.starts[start]);
+                // The AI supplies its nose before the original rotates the chassis
+                // (415a6e, 401150, 415b62). Players keep the Workshop heading.
+                if starts_as_computer(network, i) {
+                    robot.start_heading_override = Some(ai::start_heading(&entry.robot, &catalog));
+                }
                 let spawned = crate::gameplay::spawn::robot(
                     &mut commands,
                     &mut robot,

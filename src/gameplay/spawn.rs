@@ -64,7 +64,8 @@ pub(crate) fn robot(
         .placement
         .ok_or("Robot ground placement was not set")?;
     placement.translation.y += -assembly.bounds.0.y + 0.12;
-    let placement = placement.to_matrix();
+    let heading = garage.start_heading_override.unwrap_or(robot.heading);
+    let placement = placement.to_matrix() * Mat4::from_rotation_y(heading);
     let rest = ra2_formats::pose::body_frames(&rig)?;
     for joint in &mut rig.joints {
         if joint.kind == ActuatorKind::Burst {
@@ -280,9 +281,7 @@ pub(crate) fn robot(
         } else {
             Collider::compound(shapes)
         };
-        let transform = Transform::from_matrix(
-            placement * Mat4::from_rotation_y(robot.heading) * rest[body_index],
-        );
+        let transform = Transform::from_matrix(placement * rest[body_index]);
         let mass_properties = if let Some(hub) = rig
             .joints
             .iter()

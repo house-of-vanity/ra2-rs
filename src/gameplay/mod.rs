@@ -30,6 +30,7 @@ pub(crate) struct RobotInstance {
     pub damage: damage::State,
     /// Ground frame in the scene; spawning offsets the assembly bounds above it.
     pub placement: Option<Transform>,
+    pub start_heading_override: Option<f32>,
     pub group: Group,
     pub layer: usize,
 }
@@ -49,6 +50,7 @@ impl RobotInstance {
             running: false,
             damage: damage::State::default(),
             placement: None,
+            start_heading_override: None,
             group: Group::GROUP_2,
             layer: 9,
         }
