@@ -122,14 +122,13 @@ pub(crate) fn robot(
                     parts
                         .wheels
                         .push((i, cylinder.inner_shape.radius + cylinder.border_radius));
-                    // Passive/caster wheels keep Rapier friction. In particular,
-                    // a caster may share the chassis body: disabling its whole
-                    // compound material would also remove hull-floor friction.
-                    if rig
-                        .joints
-                        .iter()
-                        .any(|j| j.child == body_index && j.kind == ActuatorKind::Spin)
-                    {
+                    // Wheels on a spin motor, a steering unit or an axle mount, as in the
+                    // original (4dbf90). Others may share the chassis body, whose friction
+                    // has to stay.
+                    if rig.joints.iter().any(|j| {
+                        j.child == body_index
+                            && matches!(j.kind, ActuatorKind::Spin | ActuatorKind::Passive)
+                    }) {
                         let ground_reach = asset
                             .model
                             .object(definitions[i].value("contact"))
@@ -339,10 +338,12 @@ pub(crate) fn robot(
                 Ccd::enabled(),
                 AdditionalSolverIterations(EXTRA_SOLVER_ITERATIONS),
                 Friction {
-                    coefficient: if treads.0.is_empty() { friction } else { 0. },
-                    combine_rule: if !treads.0.is_empty() {
-                        CoefficientCombineRule::Min
-                    } else if wheel_contact {
+                    coefficient: if treads.0.is_empty() {
+                        friction
+                    } else {
+                        tyres::FRICTION
+                    },
+                    combine_rule: if treads.0.is_empty() && wheel_contact {
                         CoefficientCombineRule::Max
                     } else {
                         CoefficientCombineRule::Average

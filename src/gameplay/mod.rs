@@ -25,6 +25,8 @@ pub(crate) struct RobotInstance {
     pub controls: Controls,
     pub commands: Vec<Command>,
     pub states: Vec<ActuatorState>,
+    /// Push of each joint's wheel at grip 1, set by `drive::motors`.
+    pub thrust: Vec<f32>,
     pub active: bool,
     pub running: bool,
     pub damage: damage::State,
@@ -45,6 +47,7 @@ impl RobotInstance {
             controls: Controls::default(),
             commands: vec![],
             states: vec![],
+            thrust: vec![],
             active: false,
             running: false,
             damage: damage::State::default(),
