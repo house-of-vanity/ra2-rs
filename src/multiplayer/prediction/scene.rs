@@ -37,6 +37,8 @@ struct Body {
     motor: Option<usize>,
     tyres: Option<gameplay::tyres::Tyres>,
 }
+/// What the wheels of each body last touched. The host doesn't send this.
+pub(super) type Grounds = Vec<(u32, Vec<gameplay::tyres::Ground>)>;
 #[derive(Clone)]
 pub(super) struct Blueprint {
     bodies: Vec<Body>,
@@ -478,6 +480,29 @@ impl Scene {
                 .evaluate_wire(&doc, &c.levels, &c.edges, &mut self.edges);
         }
         self.app.update();
+    }
+    pub(super) fn grounds(&self) -> Grounds {
+        self.ids
+            .iter()
+            .filter_map(|(id, e)| {
+                let tyres = self.app.world().get::<gameplay::tyres::Tyres>(*e)?;
+                Some((*id, tyres.0.iter().map(|t| t.ground.clone()).collect()))
+            })
+            .collect()
+    }
+    /// Follows `restore`, which leaves the memory of a later step.
+    pub(super) fn set_grounds(&mut self, grounds: &Grounds) {
+        let world = self.app.world_mut();
+        for (id, e) in &self.ids {
+            let Some(mut tyres) = world.get_mut::<gameplay::tyres::Tyres>(*e) else {
+                continue;
+            };
+            let saved = grounds.iter().find(|(body, _)| body == id);
+            for (i, tread) in tyres.0.iter_mut().enumerate() {
+                let ground = saved.and_then(|(_, wheels)| wheels.get(i));
+                tread.ground = ground.cloned().unwrap_or_default();
+            }
+        }
     }
     pub(super) fn poses(&self) -> Vec<Pose> {
         self.ids
