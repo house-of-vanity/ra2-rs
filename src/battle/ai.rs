@@ -72,6 +72,7 @@ impl StuckPolicy {
 
 pub(crate) fn update(
     mut session: ResMut<Session>,
+    hill: Option<Res<ai_tactics::HillPlan>>,
     nav: Res<Navigation>,
     net: Res<crate::multiplayer::Multiplayer>,
     catalog: Res<crate::editor::catalog::Catalog>,
@@ -139,7 +140,9 @@ pub(crate) fn update(
         .collect();
     let objective = if mode == arena_core::match_rules::Mode::KingOfHill {
         session.arena_state.king.as_ref().map(|zone| {
-            let (min, max) = zone.reach();
+            let (min, max) = hill
+                .as_ref()
+                .map_or((zone.min, zone.max), |plan| (plan.bounds)(zone));
             ai_tactics::Rect {
                 min: [min.x, min.z],
                 max: [max.x, max.z],
@@ -220,6 +223,7 @@ pub(crate) fn update(
                 objective,
                 obstacles: &brain.obstacles,
                 hazards: &hazards,
+                hold: hill.as_ref().map(|plan| plan.hold),
                 counting_out: session.immobility_countdown[robot.id as usize - 1] > 0,
                 radius: 0.6,
             },

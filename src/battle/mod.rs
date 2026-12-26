@@ -2,7 +2,7 @@
 mod ai;
 pub(crate) mod ai_controls;
 mod ai_obstacles;
-mod ai_tactics;
+pub(crate) mod ai_tactics;
 #[cfg(test)]
 mod ai_tests;
 pub(crate) mod arena;

@@ -37,6 +37,14 @@ pub struct Hazard {
     pub dangerous: bool,
 }
 
+pub type Hold = fn(&World<'_>, Option<u32>, bool, &mut f32, f32) -> Option<Decision>;
+
+#[derive(bevy::prelude::Resource)]
+pub struct HillPlan {
+    pub bounds: fn(&super::arena::Zone) -> (bevy::prelude::Vec3, bevy::prelude::Vec3),
+    pub hold: Hold,
+}
+
 pub struct World<'a> {
     pub me: Robot,
     pub robots: &'a [Robot],
@@ -46,6 +54,7 @@ pub struct World<'a> {
     pub objective: Option<Rect>,
     pub obstacles: &'a [Rect],
     pub hazards: &'a [Hazard],
+    pub hold: Option<Hold>,
     pub counting_out: bool,
     /// Approximate robot radius, in world units.
     pub radius: f32,
@@ -117,6 +126,9 @@ impl Tactics {
 
     pub fn decide(&mut self, world: &World<'_>, dt: f32) -> Decision {
         let me = world.me;
+        if world.hold.is_none() {
+            self.unstuck_time = 0.;
+        }
         let dt = if dt.is_finite() {
             dt.clamp(0.0, 0.25)
         } else {
@@ -308,46 +320,29 @@ impl Tactics {
         };
 
         let mut desired = desired;
-        if let Some(hill) = objective.filter(|_| !danger_here) {
-            let center = scale(add(hill.min, hill.max), 0.5);
-            let to_center = sub(center, me.position);
-            if on_hill && world.counting_out {
-                // The original StuckHandler resumes its two-second strokes across warnings.
-                let back = self.unstuck_time < 2.0;
-                self.unstuck_time = (self.unstuck_time + dt) % 4.0;
-                let wanted = scale(heading, if back { -1.0 } else { 1.0 });
-                let way = steer(world, wanted, None);
-                self.last_direction = [0.0, 0.0];
-                return Decision {
-                    target: target_id,
-                    tactic: Tactic::Unstuck,
-                    // At a corner the lookahead can reject every direction.
-                    direction: if length(way) == 0.0 { wanted } else { way },
-                };
-            }
-            if self.recovery_time <= 0.0 && (!on_hill || target.is_none()) {
-                if !on_hill || length(to_center) > 2.0 {
-                    desired = unit(to_center);
-                    tactic = Tactic::Attack;
-                } else {
-                    let nearest = world
-                        .robots
-                        .iter()
-                        .filter(|r| r.side != me.side && r.alive && finite(r.position))
-                        .map(|r| sub(r.position, me.position))
-                        .min_by(|a, b| length(*a).total_cmp(&length(*b)));
-                    let enemy = unit(nearest.unwrap_or_default());
-                    self.last_direction = [0.0, 0.0];
-                    if length(enemy) > 0.0 && dot(heading, enemy) < 0.3_f32.cos() {
-                        return Decision {
-                            target: None,
-                            tactic: Tactic::Face,
-                            direction: enemy,
-                        };
-                    }
-                    desired = [0.0, 0.0];
-                    tactic = Tactic::Idle;
-                }
+        if on_hill
+            && !danger_here
+            && let Some(hold) = world.hold
+            && let Some(order) = hold(
+                world,
+                target_id,
+                self.recovery_time > 0.,
+                &mut self.unstuck_time,
+                dt,
+            )
+        {
+            self.last_direction = [0., 0.];
+            return order;
+        }
+        if let Some(hill) = objective {
+            if !on_hill && self.recovery_time <= 0.0 {
+                let center = scale(add(hill.min, hill.max), 0.5);
+                desired = unit(sub(center, me.position));
+                tactic = Tactic::Attack;
+            } else if on_hill && target.is_none() && self.recovery_time <= 0.0 {
+                // Stay put rather than chasing opponents beyond the hill.
+                desired = [0.0, 0.0];
+                tactic = Tactic::Idle;
             }
         }
         if danger_here {
@@ -491,7 +486,7 @@ fn blocked(r: Rect, start: Point, end: Point) -> bool {
     true
 }
 
-fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>) -> Point {
+pub(crate) fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>) -> Point {
     if length(desired) < 1e-6 {
         return [0.0, 0.0];
     }
@@ -561,9 +556,9 @@ fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>) -> Point {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn robot(id: u32, side: usize, x: f32, z: f32) -> Robot {
+    pub(crate) fn robot(id: u32, side: usize, x: f32, z: f32) -> Robot {
         Robot {
             id,
             side,
@@ -573,7 +568,7 @@ mod tests {
             alive: true,
         }
     }
-    fn world<'a>(
+    pub(crate) fn world<'a>(
         me: Robot,
         robots: &'a [Robot],
         obstacles: &'a [Rect],
@@ -586,6 +581,7 @@ mod tests {
             objective: None,
             obstacles,
             hazards,
+            hold: None,
             counting_out: false,
             radius: 0.25,
         }
@@ -816,73 +812,6 @@ mod tests {
         assert!(contains(hill, add(me.position, scale(d.direction, 0.1))));
     }
     #[test]
-    fn hill_warning_resumes_the_stroke_even_with_an_opponent_and_no_clear_route() {
-        let enemies = [robot(1, 1, 3.0, 0.0)];
-        let walls = [
-            Rect {
-                min: [-3., 1.],
-                max: [3., 1.2],
-            },
-            Rect {
-                min: [-3., -1.2],
-                max: [3., -1.],
-            },
-            Rect {
-                min: [1., -3.],
-                max: [1.2, 3.],
-            },
-            Rect {
-                min: [-1.2, -3.],
-                max: [-1., 3.],
-            },
-        ];
-        let mut w = world(robot(0, 0, 0., 0.), &enemies, &walls, &[]);
-        w.objective = Some(Rect {
-            min: [-2., -2.],
-            max: [2., 2.],
-        });
-        assert_eq!(steer(&w, [-1., 0.], None), [0., 0.]);
-        let mut ai = Tactics::new(0);
-        for tick in 0..33 {
-            if tick == 8 {
-                w.counting_out = false;
-                assert_ne!(ai.decide(&w, 0.125).tactic, Tactic::Unstuck);
-            }
-            w.counting_out = true;
-            let d = ai.decide(&w, 0.125);
-            assert_eq!(d.tactic, Tactic::Unstuck);
-            assert_eq!(d.direction[0], if tick % 32 < 16 { -1. } else { 1. });
-        }
-    }
-
-    #[test]
-    fn hill_holder_moves_in_then_faces_the_nearest_enemy_until_warned() {
-        let robots = [
-            robot(1, 1, 0., -12.),
-            robot(2, 0, 5., 0.),
-            robot(3, 2, 0., 9.),
-        ];
-        let mut w = world(robot(0, 0, 2.3, 0.), &robots, &[], &[]);
-        w.objective = Some(Rect {
-            min: [-2.5, -2.5],
-            max: [2.5, 2.5],
-        });
-        let mut ai = Tactics::new(0);
-        assert!(ai.decide(&w, 0.1).direction[0] < -0.99);
-        w.me.position = [0., 0.];
-        for _ in 0..40 {
-            let d = ai.decide(&w, 0.1);
-            assert_eq!((d.tactic, d.direction), (Tactic::Face, [0., 1.]));
-        }
-        w.me.forward = [0.25, 1.];
-        assert_eq!(ai.decide(&w, 0.1).tactic, Tactic::Idle);
-        w.counting_out = true;
-        assert_eq!(ai.decide(&w, 0.1).tactic, Tactic::Unstuck);
-        w.objective = None;
-        assert_ne!(ai.decide(&w, 0.1).tactic, Tactic::Unstuck);
-    }
-
-    #[test]
     fn hill_does_not_prevent_hazard_escape() {
         let me = robot(0, 0, 0.95, 0.0);
         let hazards = [Hazard {
@@ -893,7 +822,6 @@ mod tests {
             dangerous: true,
         }];
         let mut w = world(me, &[], &[], &hazards);
-        w.counting_out = true;
         w.objective = Some(Rect {
             min: [-1.0, -1.0],
             max: [1.0, 1.0],
