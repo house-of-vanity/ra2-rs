@@ -15,6 +15,11 @@ pub struct Config {
 pub struct GarageConfig {
     pub motor_force_scale: f32,
     pub motor_damping: f32,
+    // Version 1 files can still contain these. Neither affects the new drive model.
+    #[serde(rename = "wheel_drive_acceleration")]
+    _wheel_drive_acceleration: serde::de::IgnoredAny,
+    #[serde(rename = "wheel_motor_damping")]
+    _wheel_motor_damping: serde::de::IgnoredAny,
     pub servo_stiffness: f32,
     pub servo_damping: f32,
     pub strike_speed_scale: f32,
@@ -28,6 +33,8 @@ impl Default for GarageConfig {
         Self {
             motor_force_scale: 40.0,
             motor_damping: 20.0,
+            _wheel_drive_acceleration: serde::de::IgnoredAny,
+            _wheel_motor_damping: serde::de::IgnoredAny,
             servo_stiffness: 400.0,
             servo_damping: 35.0,
             strike_speed_scale: 1.35,
@@ -65,4 +72,12 @@ impl Config {
         }
         Ok(config)
     }
+}
+
+#[test]
+fn version_one_accepts_retired_wheel_settings_but_not_typos() {
+    let old = "(version:1,garage:(motor_damping:12.0,wheel_drive_acceleration:8.0,wheel_motor_damping:100.0))";
+    let config: Config = ron::from_str(old).unwrap();
+    assert_eq!(config.garage.motor_damping, 12.0);
+    assert!(ron::from_str::<Config>(&old.replace("wheel_motor_damping", "motor_dampin")).is_err());
 }
