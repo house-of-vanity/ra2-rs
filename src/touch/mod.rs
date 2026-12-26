@@ -87,6 +87,12 @@ impl Plugin for TouchPlugin {
                 .before(InputSystems),
         )
         .add_systems(PostUpdate, (controls::draw, drive::draw, badge))
+        .add_systems(
+            PostUpdate,
+            controls::switches::update
+                .after(controls::draw)
+                .before(bevy::ui::UiSystems::Prepare),
+        )
         .add_systems(First, |mut t: ResMut<FrameStart>| {
             t.0 = Some(std::time::Instant::now())
         })

@@ -139,6 +139,13 @@ impl Controls {
         self.toggles.resize(robot.bindings.len(), false);
         self.binding_previous.resize(robot.bindings.len(), false);
     }
+    /// The switch state at the same controller and key indices as `evaluate` samples.
+    pub fn switch_on(&self, controller: usize, slot: usize) -> bool {
+        self.switches
+            .get(controller)
+            .and_then(|row| row.get(slot))
+            .is_some_and(|&value| value > 0.5)
+    }
     pub fn snapshot(&self) -> ControlsSnapshot {
         ControlsSnapshot {
             previous: self.previous.clone(),

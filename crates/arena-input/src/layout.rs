@@ -16,6 +16,8 @@ pub struct Spec {
     pub id: String,
     /// Widgets of the same control share a group (colour and adjacency).
     pub group: u32,
+    /// Key index within the controller, before filtering out unsupported bindings.
+    pub slot: usize,
     pub role: Role,
     /// Control name.
     pub name: String,
@@ -116,6 +118,7 @@ mod tests {
         Spec {
             id: id.into(),
             group: 0,
+            slot: 0,
             role: Role::Button,
             name: id.into(),
             key: "A".into(),
