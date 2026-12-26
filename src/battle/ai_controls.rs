@@ -167,6 +167,34 @@ impl WiringAnalysis {
     pub fn has_steering(&self) -> bool {
         !self.steering.is_empty()
     }
+
+    pub(crate) fn steers_with_shared_throttle(&self) -> bool {
+        let Some((first, others)) = self.wheels.split_first() else {
+            return false;
+        };
+        let mut samples: Vec<_> = self
+            .robot
+            .controllers
+            .iter()
+            .map(|c| vec![0.0; c.keys.len()])
+            .collect();
+        let mut drives = false;
+        let mut steers = false;
+        for &(controller, key) in &self.slots {
+            samples[controller][key] = 1.0;
+            let commands = Controls::default().evaluate(&self.robot, &samples);
+            samples[controller][key] = 0.0;
+            let drive = |w: &Wheel| commands[w.component].drive * w.forward_sign;
+            let throttle = drive(first);
+            if others.iter().any(|w| drive(w) != throttle) {
+                return false;
+            }
+            drives |= throttle != 0.0;
+            steers |= self.steering.iter().any(|&(i, _)| commands[i].steer != 0.0);
+        }
+        drives && steers
+    }
+
     /// Number of wheel joints whose direction could be inferred.
     #[cfg(test)]
     pub fn wheel_count(&self) -> usize {
@@ -659,6 +687,11 @@ mod tests {
                 ra2_formats::mechanisms::build(&robot, &assembly, &models, &definitions).unwrap();
             let analysis = WiringAnalysis::new(&robot, &rig);
             assert!(analysis.wheel_count() > 0, "{path}: no wheel drives");
+            assert_eq!(
+                analysis.steers_with_shared_throttle(),
+                path == "AI/Team0/Bot2.bot",
+                "{path}: wrong driving style"
+            );
             let mut ai = AiControls::new(analysis.clone());
             let samples = ai.samples(Intent {
                 forward: 1.0,
@@ -795,6 +828,39 @@ mod tests {
         );
         assert_eq!((commands[1].drive, commands[3].drive), (-1.0, 1.0));
         assert_eq!(commands[i].steer, -1.0);
+    }
+
+    #[test]
+    fn car_steering_requires_a_shared_throttle() {
+        let (mut robot, mut rig) = fixture();
+        let steering = robot.components.len();
+        robot.components.push(component("Steering"));
+        rig.joints
+            .push(joint(steering, 2, Vec3::Y, ActuatorKind::Steering));
+        let bind = |component, action: &str| ControlBinding {
+            component,
+            controller: [1, 0],
+            key: 0,
+            action: action.into(),
+        };
+        let is_car = |robot: &RobotDefinition| {
+            WiringAnalysis::new(robot, &rig).steers_with_shared_throttle()
+        };
+        robot.bindings.push(bind(steering, "Left"));
+        assert!(!is_car(&robot));
+
+        for mirrored in robot.bindings.iter_mut().filter(|b| b.component == 3) {
+            mirrored.controller = [0, 0];
+            mirrored.key = 1 - mirrored.key;
+        }
+        assert!(is_car(&robot));
+
+        robot.bindings.push(bind(1, "Spin Clockwise"));
+        robot.bindings.push(bind(3, "Spin Clockwise"));
+        assert!(!is_car(&robot));
+
+        robot.bindings.retain(|b| b.component == steering);
+        assert!(!is_car(&robot));
     }
 
     #[test]

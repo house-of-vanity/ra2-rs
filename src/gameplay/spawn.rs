@@ -93,6 +93,9 @@ pub(crate) fn robot(
             }
         })
         .collect();
+    let car_steering = rig.joints.iter().any(|j| j.kind == ActuatorKind::Steering)
+        && crate::battle::ai_controls::WiringAnalysis::new(robot, &rig)
+            .steers_with_shared_throttle();
     let mut cache = TextureCache::default();
     for (body_index, body) in rig.bodies.iter().enumerate() {
         let mut shapes = vec![];
@@ -136,6 +139,7 @@ pub(crate) fn robot(
                             );
                         treads.0.push(tyres::Tread {
                             component: i,
+                            car_steering,
                             ground_reach,
                             center: (inverse * assembly.parts[i].transform)
                                 .transform_point3(center),
