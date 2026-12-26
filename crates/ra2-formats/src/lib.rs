@@ -75,6 +75,24 @@ impl ModelDecoder for GmfDecoder {
         }
         for object in &mut imported.model.objects {
             object.visible = !hidden.contains(&object.name);
+            if !imported.model.materials.contains_key(&object.material) {
+                imported.report.warnings.push(format!(
+                    "{} has no material {}; using a plain grey material",
+                    object.name, object.material
+                ));
+                imported.model.materials.insert(
+                    object.material,
+                    arena_core::Material {
+                        name: "(no material)".into(),
+                        color: [0.5; 3],
+                        alpha: 1.0,
+                        two_sided: false,
+                        texture: None,
+                        opacity_texture: None,
+                        submaterials: Default::default(),
+                    },
+                );
+            }
             if let Some(mat) = imported.model.materials.get(&object.material)
                 && object.faces.iter().any(|f| {
                     !mat.submaterials.is_empty() && !mat.submaterials.contains_key(&f.material)

@@ -23,6 +23,15 @@ fn player(slot: u8) -> Player {
     }
 }
 #[test]
+fn a_new_host_sees_their_own_slot_before_they_choose_a_robot() {
+    let host = Node::new(HOST, settings()).unwrap();
+    let [Notice::Roster(_, players, 0)] = host.notices.iter().collect::<Vec<_>>()[..] else {
+        panic!("{:?}", host.notices);
+    };
+    assert_eq!(players.len(), 1);
+    assert_eq!((players[0].slot, players[0].size), (0, 0));
+}
+#[test]
 fn native_lobby_transfers_custom_bots_and_starts_only_after_all_worlds_are_loaded() {
     let mut profile = NetworkProfile::ideal();
     profile.upstream_ms = 100;

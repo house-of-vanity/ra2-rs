@@ -27,12 +27,7 @@ impl Writer {
     fn image(&mut self, bytes: &Option<Vec<u8>>, size: usize) -> Result<(), String> {
         self.line(bytes.is_some())?;
         if let Some(bytes) = bytes {
-            if bytes.len() != 18 + size * size * 4
-                || bytes[2] != 2
-                || bytes[16] != 32
-                || u16::from_le_bytes([bytes[12], bytes[13]]) as usize != size
-                || u16::from_le_bytes([bytes[14], bytes[15]]) as usize != size
-            {
+            if crate::bot::image_length(bytes, size) != Some(bytes.len()) {
                 return Err("Invalid embedded BOT TGA".into());
             }
             self.0.extend_from_slice(bytes);

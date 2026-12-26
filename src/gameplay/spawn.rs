@@ -45,10 +45,7 @@ pub(crate) fn robot(
     }];
     let mut definitions = vec![ComponentDefinition::parse("")];
     for c in robot.components.iter().skip(1) {
-        let a = catalog
-            .components
-            .get(&normalize(&c.definition))
-            .ok_or_else(|| format!("Missing component {}", c.definition))?;
+        let a = catalog.component(&c.definition)?;
         models.push(ResolvedComponent {
             key: a.key.clone(),
             model: ra2_formats::pose::bind_model(&a.model, &a.definition)

@@ -26,6 +26,7 @@ fn show_error(n: &mut Multiplayer, r: Result<(), String>) {
 pub(super) fn input(
     mut net: ResMut<Multiplayer>,
     mut battle: ResMut<battle::Session>,
+    catalog: Res<Catalog>,
     mut events: ResMut<legacy_ui::Events>,
     mut state: ResMut<State>,
     mut nav: ResMut<Navigation>,
@@ -48,9 +49,9 @@ pub(super) fn input(
             }
         }
         let result = if slot == net.local {
-            net.choose(&battle, index)
+            net.choose(&battle, &catalog, index)
         } else {
-            net.choose_computer(&battle, slot, index)
+            net.choose_computer(&battle, &catalog, slot, index)
         };
         show_error(&mut net, result);
     }
@@ -139,9 +140,9 @@ pub(super) fn input(
                         "ok button" => {
                             if let Some(i) = net.picker_bot {
                                 let result = if let Some(slot) = net.picker_slot {
-                                    net.choose_computer(&battle, slot, i)
+                                    net.choose_computer(&battle, &catalog, slot, i)
                                 } else {
-                                    net.choose(&battle, i)
+                                    net.choose(&battle, &catalog, i)
                                 };
                                 show_error(&mut net, result);
                                 net.picker = false;
@@ -275,7 +276,7 @@ pub(super) fn input(
                         "mediumweight cb" => net.settings.weight = Some(1),
                         "heavyweight cb" => net.settings.weight = Some(2),
                         "start game button" => {
-                            let result = net.start_host(&battle);
+                            let result = net.start_host(&battle, &catalog);
                             show_error(&mut net, result);
                         }
                         "cancel game button" => {
@@ -379,7 +380,8 @@ pub(super) fn input(
                                                 e.robot.name == p.bot_name && e.team == p.team
                                             })
                                         })
-                                        .or(net.selected);
+                                        .or(net.selected)
+                                        .or((!battle.library.is_empty()).then_some(0));
                                     net.picker_team = net
                                         .picker_bot
                                         .and_then(|i| battle.library.get(i))
