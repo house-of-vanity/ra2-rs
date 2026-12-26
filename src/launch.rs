@@ -15,6 +15,7 @@ Game files are found beside this executable or in the current directory.
 --game-dir PATH / RA2_GAME_DIR selects an installed Robot Arena 2.
 --config FILE overrides embedded game settings; --settings-file FILE overrides preferences.
 --editor-file BOT opens a robot in the workshop.
+--plugins ID,ID enables built-in plugins for this run (see docs/PLUGINS.md).
 --help, --version and --font-license require no assets.
 Developer checks: --workshop-check, --exhibition-check, --multiplayer-check, --editor-smoke-test,
 --damage-check, --destruction-check, --smoke-test.
@@ -137,6 +138,7 @@ impl Options {
             destruction_check: false,
             damage_demo: false,
             damage_check: false,
+            plugins: Default::default(),
         };
         let mut game = None;
         let mut settings = None;
@@ -151,6 +153,12 @@ impl Options {
                     settings = Some(PathBuf::from(
                         args.next().ok_or("--settings-file needs a path")?,
                     ))
+                }
+                "--plugins" => {
+                    let ids = args.next().ok_or("--plugins needs a list of ids")?;
+                    let ids = ids.to_str().ok_or("Invalid plugin id")?;
+                    let ids = ids.split(',').map(str::trim).filter(|id| !id.is_empty());
+                    o.plugins.extend(ids.map(String::from));
                 }
                 "--editor" => o.editor = true,
                 "--editor-file" => {
@@ -314,6 +322,16 @@ mod tests {
         paths.environment_game = Some(s.0.join("missing"));
         assert!(parse(&[], &paths).is_err());
         assert!(parse(&["--game-dir", "valid"], &paths).is_ok());
+    }
+    #[test]
+    fn plugins_are_named_with_commas_or_by_repeating_the_option() {
+        let s = Sandbox::new();
+        let mut paths = s.locations();
+        paths.environment_game = Some(s.game("game"));
+        assert!(parse(&[], &paths).unwrap().plugins.is_empty());
+        let o = parse(&["--plugins", "a, b,", "--plugins", "c"], &paths).unwrap();
+        assert!(o.plugins.iter().eq(["a", "b", "c"]));
+        assert!(parse(&["--plugins"], &paths).is_err());
     }
     #[test]
     fn obsolete_synthetic_demo_switches_are_rejected() {

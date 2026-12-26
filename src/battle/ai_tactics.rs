@@ -37,6 +37,14 @@ pub struct Hazard {
     pub dangerous: bool,
 }
 
+pub type Hold = fn(&World<'_>, Option<u32>, bool, &mut f32, f32) -> Option<Decision>;
+
+#[derive(bevy::prelude::Resource)]
+pub struct HillPlan {
+    pub bounds: fn(&super::arena::Zone) -> (bevy::prelude::Vec3, bevy::prelude::Vec3),
+    pub hold: Hold,
+}
+
 pub struct World<'a> {
     pub me: Robot,
     pub robots: &'a [Robot],
@@ -46,6 +54,8 @@ pub struct World<'a> {
     pub objective: Option<Rect>,
     pub obstacles: &'a [Rect],
     pub hazards: &'a [Hazard],
+    pub hold: Option<Hold>,
+    pub counting_out: bool,
     /// Approximate robot radius, in world units.
     pub radius: f32,
 }
@@ -58,6 +68,9 @@ pub enum Tactic {
     Flee,
     Avoid,
     Recover,
+    Unstuck,
+    /// Turn toward the requested direction without driving forward.
+    Face,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,6 +94,7 @@ pub struct Tactics {
     health_sample: Option<(u32, f32, f32)>,
     own_damage: f32,
     enemy_damage: f32,
+    unstuck_time: f32,
 }
 
 impl Tactics {
@@ -96,6 +110,7 @@ impl Tactics {
             health_sample: None,
             own_damage: 0.0,
             enemy_damage: 0.0,
+            unstuck_time: 0.0,
         }
     }
 
@@ -111,6 +126,9 @@ impl Tactics {
 
     pub fn decide(&mut self, world: &World<'_>, dt: f32) -> Decision {
         let me = world.me;
+        if world.hold.is_none() {
+            self.unstuck_time = 0.;
+        }
         let dt = if dt.is_finite() {
             dt.clamp(0.0, 0.25)
         } else {
@@ -119,6 +137,7 @@ impl Tactics {
         if !me.alive || !finite(me.position) {
             self.previous = None;
             self.previous_heading = None;
+            self.unstuck_time = 0.0;
             self.stuck_time = 0.0;
             self.recovery_time = 0.0;
             self.last_direction = [0.0, 0.0];
@@ -301,6 +320,20 @@ impl Tactics {
         };
 
         let mut desired = desired;
+        if on_hill
+            && !danger_here
+            && let Some(hold) = world.hold
+            && let Some(order) = hold(
+                world,
+                target_id,
+                self.recovery_time > 0.,
+                &mut self.unstuck_time,
+                dt,
+            )
+        {
+            self.last_direction = [0., 0.];
+            return order;
+        }
         if let Some(hill) = objective {
             if !on_hill && self.recovery_time <= 0.0 {
                 let center = scale(add(hill.min, hill.max), 0.5);
@@ -453,7 +486,7 @@ fn blocked(r: Rect, start: Point, end: Point) -> bool {
     true
 }
 
-fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>) -> Point {
+pub(crate) fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>) -> Point {
     if length(desired) < 1e-6 {
         return [0.0, 0.0];
     }
@@ -523,9 +556,9 @@ fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>) -> Point {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn robot(id: u32, side: usize, x: f32, z: f32) -> Robot {
+    pub(crate) fn robot(id: u32, side: usize, x: f32, z: f32) -> Robot {
         Robot {
             id,
             side,
@@ -535,7 +568,7 @@ mod tests {
             alive: true,
         }
     }
-    fn world<'a>(
+    pub(crate) fn world<'a>(
         me: Robot,
         robots: &'a [Robot],
         obstacles: &'a [Rect],
@@ -548,6 +581,8 @@ mod tests {
             objective: None,
             obstacles,
             hazards,
+            hold: None,
+            counting_out: false,
             radius: 0.25,
         }
     }
