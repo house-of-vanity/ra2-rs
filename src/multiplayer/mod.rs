@@ -8,6 +8,7 @@ mod ui;
 pub(crate) mod world;
 use crate::{
     battle,
+    editor::catalog::Catalog,
     frontend::{Navigation, Page},
     legacy_ui,
 };
@@ -291,8 +292,13 @@ impl Multiplayer {
             }
         }
     }
-    fn choose(&mut self, session: &battle::Session, index: usize) -> Result<(), String> {
-        let request = self.robot_request(session, index)?;
+    fn choose(
+        &mut self,
+        session: &battle::Session,
+        catalog: &Catalog,
+        index: usize,
+    ) -> Result<(), String> {
+        let request = self.robot_request(session, catalog, index)?;
         self.pending_ready = None;
         self.send(request);
         Ok(())
@@ -300,12 +306,13 @@ impl Multiplayer {
     fn robot_request(
         &mut self,
         session: &battle::Session,
+        catalog: &Catalog,
         index: usize,
     ) -> Result<Request, String> {
         let e = session.library.get(index).ok_or("Choose a robot")?;
         let bytes = ra2_formats::bot::encode(&e.robot)?;
         let digest = *blake3::hash(&bytes).as_bytes();
-        validate_bot(&e.robot, bytes.len())?;
+        validate_bot(&e.robot, bytes.len(), catalog)?;
         self.bots.insert(digest, e.robot.clone());
         self.selected = Some(index);
         Ok(Request::Select(
@@ -329,12 +336,13 @@ impl Multiplayer {
     fn choose_computer(
         &mut self,
         battle: &battle::Session,
+        catalog: &Catalog,
         slot: usize,
         index: usize,
     ) -> Result<(), String> {
         let entry = battle.library.get(index).ok_or("Choose a robot")?;
         let bytes = ra2_formats::bot::encode(&entry.robot)?;
-        validate_bot(&entry.robot, bytes.len())?;
+        validate_bot(&entry.robot, bytes.len(), catalog)?;
         if self
             .settings
             .weight
@@ -423,7 +431,7 @@ impl Multiplayer {
         self.saved_invite = Some(invite);
     }
 
-    fn start_host(&mut self, battle: &battle::Session) -> Result<(), String> {
+    fn start_host(&mut self, battle: &battle::Session, catalog: &Catalog) -> Result<(), String> {
         let manifest = self
             .manifest
             .clone()
@@ -438,7 +446,7 @@ impl Multiplayer {
         self.screen = Screen::Lobby;
         self.status = "Hosting on LAN".into();
         // Like a guest, a host whose robot is refused stays in the lobby to choose another.
-        let robot = self.robot_request(battle, self.selected.unwrap_or(0))?;
+        let robot = self.robot_request(battle, catalog, self.selected.unwrap_or(0))?;
         let service = self.service.as_ref().ok_or("Network worker unavailable")?;
         let sent = service.send(service::Command::Game(robot));
         if sent.is_err() {
@@ -483,7 +491,11 @@ fn thumbnail(p: &Player) -> String {
         blake3::Hash::from_bytes(p.digest).to_hex()
     )
 }
-fn validate_bot(r: &arena_core::robot::RobotDefinition, size: usize) -> Result<(), String> {
+fn validate_bot(
+    r: &arena_core::robot::RobotDefinition,
+    size: usize,
+    catalog: &Catalog,
+) -> Result<(), String> {
     if r.components.is_empty()
         || r.components.len() > 256
         || r.controllers.iter().map(|c| c.keys.len()).sum::<usize>() > 128
@@ -494,6 +506,9 @@ fn validate_bot(r: &arena_core::robot::RobotDefinition, size: usize) -> Result<(
     if size > arena_net::lobby::MAX_BOT_BYTES {
         // Only fan-made paint takes this much room.
         return Err("Robot's paint is too large for multiplayer".into());
+    }
+    for component in r.components.iter().skip(1) {
+        catalog.component(&component.definition)?;
     }
     Ok(())
 }
@@ -647,7 +662,7 @@ fn poll(
     options: Res<crate::Options>,
     config: Res<crate::config::Config>,
     time: Res<Time<Real>>,
-    catalog: Res<crate::editor::catalog::Catalog>,
+    catalog: Res<Catalog>,
     mut art: ResMut<legacy_ui::assets::LegacyAssets>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
@@ -826,7 +841,7 @@ fn poll(
                         }
                         net.status = "Connected".into();
                         if let Some(index) = net.selected {
-                            if let Err(e) = net.choose(&s, index) {
+                            if let Err(e) = net.choose(&s, &catalog, index) {
                                 net.error = Some(e);
                             }
                         }
@@ -840,7 +855,7 @@ fn poll(
                     Notice::StartAvailable(available) => net.start_available = available,
                     Notice::Bot(digest, bytes) => {
                         match ra2_formats::bot::decode(&bytes)
-                            .and_then(|bot| validate_bot(&bot, bytes.len()).map(|_| bot))
+                            .and_then(|bot| validate_bot(&bot, bytes.len(), &catalog).map(|_| bot))
                         {
                             Ok(bot) => {
                                 net.bots.insert(digest, Arc::new(bot));
@@ -974,24 +989,55 @@ mod readiness_tests {
     }
     use std::sync::{Mutex, mpsc};
 
+    fn chassis_entry() -> crate::content::robots::Entry {
+        use arena_core::editor::{Workshop, chassis};
+        let mut robot = Workshop::new().robot;
+        robot.chassis.bottom = chassis::rectangle(500., 500.);
+        robot.chassis.top = robot.chassis.bottom.clone();
+        chassis::rebuild(&mut robot.chassis).unwrap();
+        crate::content::robots::Entry {
+            path: default(),
+            team: "Team".into(),
+            team_key: "team0".into(),
+            logo: String::new(),
+            motto: String::new(),
+            robot: Arc::new(robot),
+        }
+    }
+
+    #[test]
+    fn missing_parts_are_refused_without_replacing_a_valid_robot() {
+        let valid = chassis_entry();
+        let mut broken = valid.clone();
+        let robot = Arc::make_mut(&mut broken.robot);
+        let mut part = robot.components[0].clone();
+        part.parent = Some(0);
+        part.class = "Motor".into();
+        part.definition = r"Components\AbsentPack\Motor.txt".into();
+        let error = format!("Missing component {}", part.definition);
+        robot.components.push(part);
+        let session = battle::Session {
+            library: vec![valid, broken],
+            ..default()
+        };
+        let catalog = Catalog::default();
+        let mut net = Multiplayer::default();
+        net.robot_request(&session, &catalog, 0).unwrap();
+        assert_eq!(net.choose(&session, &catalog, 1), Err(error.clone()));
+        assert_eq!(net.choose_computer(&session, &catalog, 1, 1), Err(error));
+        assert_eq!(net.selected, Some(0));
+        assert_eq!(net.bots.len(), 1);
+    }
+
     #[test]
     fn a_robot_with_paint_too_large_for_a_match_is_refused_but_its_host_gets_into_the_lobby() {
-        use arena_core::editor::{Workshop, chassis, paint};
+        use arena_core::editor::paint;
         let host = |paint_size| {
-            let mut robot = Workshop::new().robot;
-            robot.chassis.bottom = chassis::rectangle(500., 500.);
-            robot.chassis.top = chassis::rectangle(500., 500.);
-            chassis::rebuild(&mut robot.chassis).unwrap();
-            robot.chassis.texture = Some(paint::solid_tga(paint_size, paint_size, [90; 4]));
+            let mut entry = chassis_entry();
+            Arc::make_mut(&mut entry.robot).chassis.texture =
+                Some(paint::solid_tga(paint_size, paint_size, [90; 4]));
             let session = battle::Session {
-                library: vec![crate::content::robots::Entry {
-                    path: default(),
-                    team: "Team".into(),
-                    team_key: "team0".into(),
-                    logo: String::new(),
-                    motto: String::new(),
-                    robot: Arc::new(robot),
-                }],
+                library: vec![entry],
                 ..default()
             };
             let (tx, commands) = mpsc::sync_channel(4);
@@ -1009,7 +1055,7 @@ mod readiness_tests {
                 }),
                 ..default()
             };
-            let result = net.start_host(&session);
+            let result = net.start_host(&session, &Catalog::default());
             assert!(net.screen == Screen::Lobby);
             assert!(matches!(
                 commands.try_recv(),

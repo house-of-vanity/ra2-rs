@@ -200,6 +200,12 @@ impl Catalog {
             index,
         })
     }
+    pub(crate) fn component(&self, reference: &str) -> Result<&ComponentAsset, String> {
+        self.components
+            .get(&normalize(reference))
+            .ok_or_else(|| format!("Missing component {reference}"))
+    }
+
     /// The same native initial-pose solver used by the demo. Saved BOT mounting
     /// records stay in their original local connector frames.
     pub fn freeze(
@@ -214,10 +220,7 @@ impl Catalog {
         }];
         let mut definitions = vec![ComponentDefinition::parse("")];
         for component in robot.components.iter().skip(1) {
-            let asset = self
-                .components
-                .get(&normalize(&component.definition))
-                .ok_or_else(|| format!("Missing component {}", component.definition))?;
+            let asset = self.component(&component.definition)?;
             models.push(ResolvedComponent {
                 key: asset.key.clone(),
                 model: asset.model.clone(),
