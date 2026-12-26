@@ -13,6 +13,7 @@ glam = "=0.33.12"
 serde = { version = "=1.0.229", features = ["derive"] }
 ron = "=0.12.2"
 flate2 = "=1.1.10"
+zip = { version = "=4.6.1", default-features = false, features = ["deflate"] }
 bevy = { version = "=0.20.0", default-features = false, features = [
     "std", "async_executor", "multi_threaded", "keyboard", "mouse", "bevy_audio", "mp3",
     "bevy_asset", "bevy_camera", "bevy_color", "bevy_core_pipeline",
@@ -55,8 +56,10 @@ bevy_rapier3d = { workspace = true, features = ["parallel"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 bevy = { workspace = true, features = ["android-native-activity", "bevy_clipboard"] }
-zip = { version = "=4.6.1", default-features = false, features = ["deflate"] }
 jni = "=0.21.1"
+
+[target.'cfg(any(target_os = "android", target_os = "macos"))'.dependencies]
+zip.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 winit = { version = "=0.30.13", default-features = false }
@@ -65,9 +68,13 @@ winit = { version = "=0.30.13", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSImage", "NSResponder", "NSEvent", "NSTouch", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-uniform-type-identifiers", "NSApplication", "NSImage", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSEvent", "NSTouch", "NSView", "NSWindow"] }
 block2 = "0.6"
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSData", "NSSet"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSSet", "NSURL", "NSUserDefaults"] }
+objc2-uniform-type-identifiers = { version = "=0.3.2", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
+
+[dev-dependencies]
+zip.workspace = true
 
 [build-dependencies]
 embed-resource = "=3.0.12"
