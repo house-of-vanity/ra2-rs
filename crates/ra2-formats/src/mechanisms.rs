@@ -17,6 +17,30 @@ fn id(a: &Attachment) -> Option<u32> {
     a.properties.get("id")?.parse().ok()
 }
 
+/// The original starts with up (0x507a77) and uses the contact vector of the shape
+/// named by `passthru` (0x507e45). Types 3 and 6 use the proxy name (0x4afda4).
+/// On a floor only types 5 and 6 report down.
+fn contact_points_down(model: &Model, definition: &ComponentDefinition) -> bool {
+    let name = definition.value("passthru");
+    !name.is_empty()
+        && model
+            .all_bodies()
+            .into_iter()
+            .filter(|b| !b.disabled)
+            .find(|b| {
+                name == match b.geometry {
+                    CollisionGeometry::TriangleMeshProxy | CollisionGeometry::Other(6) => &b.proxy,
+                    _ => &b.name,
+                }
+            })
+            .is_some_and(|b| {
+                matches!(
+                    b.geometry,
+                    CollisionGeometry::Box | CollisionGeometry::Other(6)
+                )
+            })
+}
+
 pub fn build(
     robot: &RobotDefinition,
     assembly: &RobotAssembly,
@@ -343,6 +367,9 @@ pub fn build(
         rig.electrical.max_rate += scalar(d, "elecmaxinoutrate").max(0.0);
         rig.pneumatic.capacity += scalar(d, "airtotal").max(0.0);
         rig.pneumatic.max_rate += scalar(d, "airmaxinoutrate").max(0.0);
+        if robot.components[i].class == "Wheel" && contact_points_down(&models[i].model, d) {
+            rig.reversed_wheels.push(i);
+        }
         rig.control_board |= robot.components[i].class == "ControlBoard";
     }
     // Split existing hub/wheel mass across the two hinge bodies. A nearly

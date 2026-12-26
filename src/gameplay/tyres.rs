@@ -205,7 +205,7 @@ pub(crate) fn contacts(
                     .iter()
                     .find(|(i, _)| *i == component)?
                     .1;
-                Some((data, motor, parent, radius))
+                Some((data, motor, parent, radius, r.drive_sign(component)))
             });
             let mut point = patch.point / patch.samples;
             let up = patch.normal.normalize_or_zero();
@@ -213,7 +213,7 @@ pub(crate) fn contacts(
                 / (connected.effective_inv_mass.x * count).max(0.00001);
             let axle = drive.map_or_else(
                 || (pose.rotation * tread.axle).normalize_or_zero(),
-                |(data, _, parent, _)| parent.rotation * data.local_basis1() * Vec3::X,
+                |(data, _, parent, _, _)| parent.rotation * data.local_basis1() * Vec3::X,
             );
             let forward = axle.cross(up).normalize_or_zero();
             let lateral = up.cross(forward).normalize_or_zero();
@@ -228,7 +228,7 @@ pub(crate) fn contacts(
             let mut recipient = entity;
             let mut receiver = properties;
             let mut impulse = Vec3::ZERO;
-            if let Some((data, motor, parent, radius)) = drive {
+            if let Some((data, motor, parent, radius, sign)) = drive {
                 // Native 4dbf90/4856f0 applies wheel forces to the host at the
                 // wheel anchor. Driving through the rotating low-poly proxy's
                 // instantaneous friction and inertia makes tank steering stall.
@@ -243,8 +243,10 @@ pub(crate) fn contacts(
                 recipient = root;
                 receiver = root_properties;
                 let axis = parent.rotation * data.local_basis1() * Vec3::X;
+                // The original crosses the axle with the wheel's own contact vector
+                // (4858a2), not with the ground normal that carries the robot.
                 let target = if motor.max_force > 0. {
-                    motor.target_vel * axis.dot(axle) * radius
+                    sign * motor.target_vel * axis.dot(axle) * radius
                 } else {
                     0.
                 };

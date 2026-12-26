@@ -48,9 +48,21 @@ pub struct Rig {
     /// For each component, the rigid body owning each model object.
     pub objects: Vec<Vec<usize>>,
     pub joints: Vec<RigJoint>,
+    /// Wheel components whose contact vector points down in the original (0x508010).
+    pub reversed_wheels: Vec<usize>,
     pub electrical: Reservoir,
     pub pneumatic: Reservoir,
     pub control_board: bool,
+}
+impl Rig {
+    /// Direction of a wheel's drive along axle × up.
+    pub fn drive_sign(&self, wheel: usize) -> f32 {
+        if self.reversed_wheels.contains(&wheel) {
+            -1.0
+        } else {
+            1.0
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Reservoir {

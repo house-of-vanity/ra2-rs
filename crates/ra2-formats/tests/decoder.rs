@@ -30,6 +30,9 @@ fn tm(name: &str) -> Vec<u8> {
     chunk(17, 2, out)
 }
 fn fixture() -> Vec<u8> {
+    fixture_with_geometry(1)
+}
+fn fixture_with_geometry(geometry: u32) -> Vec<u8> {
     let mut out = b"GMI".to_vec();
     for n in [3, 1, 0, 15] {
         int(&mut out, n);
@@ -126,8 +129,8 @@ fn fixture() -> Vec<u8> {
         float(&mut body, f);
     }
     int(&mut body, 0);
-    int(&mut body, 1);
-    string(&mut body, "(null)");
+    int(&mut body, geometry);
+    string(&mut body, "hull");
     body.extend([0, 0, 1]);
     string(&mut body, "(null)");
     body.extend(tm("triangle"));
@@ -180,6 +183,57 @@ fn binary_geometry_transforms_uv_materials_physics_and_attachments() {
             .iter()
             .any(|w| w.contains("consumed"))
     );
+}
+
+#[test]
+fn a_wheel_is_reversed_by_the_collision_type_that_passthru_names() {
+    use arena_core::{Model, editor::Workshop, robot::RobotComponent};
+    use ra2_formats::{
+        assembly::{ResolvedComponent, assemble},
+        components::ComponentDefinition,
+        mechanisms::build,
+    };
+    let mut robot = Workshop::new().robot;
+    robot.components.push(RobotComponent {
+        parent: Some(0),
+        class: "Wheel".into(),
+        ..robot.components[0].clone()
+    });
+    for (geometry, passthru, sign) in [
+        (0, "triangle", 1.),
+        (1, "triangle", 1.),
+        (2, "triangle", 1.),
+        (3, "hull", 1.),
+        (4, "triangle", 1.),
+        (5, "triangle", -1.),
+        (6, "hull", -1.),
+        (5, "hull", 1.),
+        (6, "triangle", 1.),
+        (5, "absent", 1.),
+        (6, "absent", 1.),
+        (5, "", 1.),
+        (5, "sensor", 1.),
+    ] {
+        let mut wheel = GmfDecoder
+            .decode(&fixture_with_geometry(geometry))
+            .unwrap()
+            .model;
+        wheel.bodies.push(arena_core::Body {
+            name: "sensor".into(),
+            disabled: true,
+            ..wheel.bodies[0].clone()
+        });
+        let models = [Model::default(), wheel].map(|model| ResolvedComponent {
+            key: String::new(),
+            model: model.into(),
+            hidden: false,
+        });
+        let assembly = assemble(&robot, &models).unwrap();
+        let definitions = ["", &format!("passthru = {passthru}")].map(ComponentDefinition::parse);
+        let rig = build(&robot, &assembly, &models, &definitions).unwrap();
+        assert_eq!(rig.drive_sign(1), sign, "{geometry} {passthru:?}");
+        assert_eq!(rig.drive_sign(0), 1.);
+    }
 }
 
 #[test]
