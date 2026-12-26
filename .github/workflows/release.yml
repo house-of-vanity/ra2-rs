@@ -103,3 +103,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci/publish-release.sh
+
+  package-hub-publish:
+    name: Notify Package Hub
+    needs: publish
+    if: github.server_url == 'https://github.com' && github.repository == 'house-of-vanity/ra2-rs' && github.event.deleted != true && startsWith(github.ref, 'refs/tags/v') && vars.PACKAGE_HUB_ENABLED == 'true'
+    uses: house-of-vanity/package-hub/.github/workflows/publish-packages.yml@v0.1.0
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      required: false
