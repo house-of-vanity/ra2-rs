@@ -267,6 +267,81 @@ fn press_native_keys(app: &mut App, robot: &RobotDefinition, keys: &[i32]) {
     g.commands = g.controls.evaluate(robot, &samples);
 }
 
+fn replace_garage_with_open_plane(app: &mut App) {
+    let garage = app.world().resource::<Garage>();
+    let context = garage.context;
+    let environment = garage.environment.clone();
+    let floor = environment
+        .iter()
+        .find_map(|e| app.world().get::<Collider>(*e))
+        .unwrap()
+        .raw
+        .compute_local_aabb()
+        .mins
+        .y;
+    for entity in environment {
+        app.world_mut().despawn(entity);
+    }
+    app.world_mut().spawn((
+        RigidBody::Fixed,
+        Collider::cuboid(100., 0.5, 100.),
+        Transform::from_xyz(0., floor - 0.5, 0.),
+        Friction::coefficient(0.3),
+        CollisionGroups::new(Group::GROUP_1, Group::ALL),
+        RapierContextEntityLink(context),
+    ));
+}
+
+#[test]
+#[ignore = "requires the native Sentinel robot"]
+fn native_car_turns_as_tightly_as_the_original() {
+    let (mut app, robot) = native_garage("AI/Team0/Bot2.bot");
+    app.update();
+    replace_garage_with_open_plane(&mut app);
+    for _ in 0..240 {
+        app.update();
+    }
+    let samples: Vec<_> = robot
+        .controllers
+        .iter()
+        .map(|c| {
+            c.keys
+                .iter()
+                .map(|k| match k.get(k.len().saturating_sub(2)) {
+                    Some(17) => 0.55, // W: forward
+                    Some(32) => 1.,   // D: full right
+                    _ => 0.,
+                })
+                .collect()
+        })
+        .collect();
+    let mut garage = app.world_mut().resource_mut::<Garage>();
+    garage.commands = garage.controls.evaluate(&robot, &samples);
+    let body = garage.bodies[0];
+    let pose = |app: &App| {
+        let t = app.world().get::<Transform>(body).unwrap();
+        (t.translation.xz(), (t.rotation * Vec3::NEG_Z).xz())
+    };
+    let (mut distance, mut turned) = (0., 0.);
+    let (mut position, mut nose) = pose(&app);
+    for _ in 0..1200 {
+        app.update();
+        let (next, facing) = pose(&app);
+        distance += position.distance(next);
+        turned += nose.angle_to(facing).to_degrees();
+        (position, nose) = (next, facing);
+        if distance >= 6. {
+            break;
+        }
+    }
+    println!("Sentinel turned {turned:.1} degrees in {distance:.2} m");
+    assert!(distance >= 6., "Sentinel drove only {distance:.2} m");
+    assert!(
+        (turned - 126.).abs() < 15.,
+        "Sentinel turned {turned:.1} degrees in 6 m, the original turned 126"
+    );
+}
+
 #[test]
 #[ignore = "native wheel collision and tank steering calibration"]
 fn native_tank_turning_profile() {
@@ -285,27 +360,7 @@ fn native_tank_turning_profile() {
             app.update();
             // A steering axle needs forward motion. Use an open plane so that
             // these measurements cannot include a collision with the garage wall.
-            let environment = app.world().resource::<Garage>().environment.clone();
-            let floor = environment
-                .iter()
-                .find_map(|e| app.world().get::<Collider>(*e))
-                .unwrap()
-                .raw
-                .compute_local_aabb()
-                .mins
-                .y;
-            let context = app.world().resource::<Garage>().context;
-            for entity in environment {
-                app.world_mut().despawn(entity);
-            }
-            app.world_mut().spawn((
-                RigidBody::Fixed,
-                Collider::cuboid(100., 0.5, 100.),
-                Transform::from_xyz(0., floor - 0.5, 0.),
-                Friction::coefficient(0.3),
-                CollisionGroups::new(Group::GROUP_1, Group::ALL),
-                RapierContextEntityLink(context),
-            ));
+            replace_garage_with_open_plane(&mut app);
             for _ in 0..240 {
                 app.update();
             }
