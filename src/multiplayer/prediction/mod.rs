@@ -58,6 +58,16 @@ pub(crate) struct Prediction {
     last_sent: f64,
 }
 impl Prediction {
+    /// The client evaluates its inputs in the prediction scene, not the displayed replica.
+    pub(crate) fn local_controls(
+        &self,
+        epoch: u64,
+        slot: usize,
+    ) -> Option<&arena_core::mechanism::Controls> {
+        let scene = self.scene.as_ref()?;
+        (self.generation?.0 == epoch && scene.source.slot == slot).then(|| &scene.robot().controls)
+    }
+
     fn confirm(
         &mut self,
         blueprint: Option<Blueprint>,

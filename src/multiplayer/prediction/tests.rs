@@ -327,6 +327,25 @@ fn native_prediction_replay_is_resource_safe_and_phase_reset_drops_old_fire() {
 
 #[test]
 #[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
+fn local_switch_survives_replay_only_for_the_current_player_and_match() {
+    let (source, mut frame) = source("Berserker");
+    let mut p = Prediction::default();
+    let mut stats = Stats::default();
+    p.confirm(Some(source), &frame, 0, &mut stats).unwrap();
+    // Berserker's first controller is Spin (Space).
+    for tick in [1, 3] {
+        p.advance(input(p.scene.as_ref().unwrap(), tick), &mut stats);
+    }
+    assert!(p.local_controls(frame.epoch, 0).unwrap().switch_on(0, 0));
+    frame.tick += 1;
+    p.confirm(None, &frame, 0, &mut stats).unwrap();
+    assert!(p.local_controls(frame.epoch, 0).unwrap().switch_on(0, 0));
+    assert!(p.local_controls(frame.epoch, 1).is_none());
+    assert!(p.local_controls(frame.epoch + 1, 0).is_none());
+}
+
+#[test]
+#[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
 fn native_prediction_history_is_bounded_and_old_checkpoint_recovers() {
     let (source, initial) = source("C.R.U.S.H");
     let mut p = Prediction::default();
