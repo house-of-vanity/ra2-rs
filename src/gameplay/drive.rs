@@ -25,6 +25,7 @@ pub(crate) fn motors_for(
         bodies,
         rig,
         states,
+        thrust,
         commands,
         damage,
         document,
@@ -55,11 +56,9 @@ pub(crate) fn motors_for(
     rig.pneumatic.max_rate = air_rate;
     rig.pneumatic.remaining = rig.pneumatic.remaining.min(air_capacity);
     let mut measured = vec![None; rig.joints.len()];
-    let mut axes = rig.joints.iter().map(|j| j.axis).collect::<Vec<_>>();
     for (_, Motor(i), joint) in joints.iter().filter(|(e, _, _)| bodies.contains(e)) {
         let spec = &rig.joints[*i];
         if let Ok([parent, child]) = poses.get_many([bodies[spec.parent], bodies[spec.child]]) {
-            axes[*i] = parent.rotation * joint.data.as_ref().local_basis1() * Vec3::X;
             measured[*i] = Some(joint_position(
                 parent,
                 child,
@@ -127,48 +126,8 @@ pub(crate) fn motors_for(
     for command in commands.iter_mut() {
         command.fire = false;
     }
-    let wheel_radii: Vec<_> = rig
-        .joints
-        .iter()
-        .map(|j| {
-            if j.kind == ActuatorKind::Spin && damage.health.operational(j.component) {
-                damage.bodies[j.child]
-                    .wheels
-                    .iter()
-                    .filter(|(i, _)| damage.health.operational(*i))
-                    .map(|(_, r)| *r)
-                    .reduce(f32::max)
-            } else {
-                None
-            }
-        })
-        .collect();
-    let wheel_drives = wheel_radii.iter().flatten().count().max(1) as f32;
-    // Opposed wheel commands used for tank steering cancel the pitch
-    // reaction. Preserve their differential torque instead of weakening turns.
-    let mut reaction = Vec3::ZERO;
-    let mut demand = 0_f32;
-    for (i, j) in rig
-        .joints
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| wheel_radii[*i].is_some())
-    {
-        let drive = targets[i].1 / j.speed.abs().max(0.001);
-        reaction += axes[i] * drive;
-        demand += drive.abs();
-    }
-    let coherence = if demand > 0. {
-        reaction.length() / demand
-    } else {
-        0.
-    };
-    let connected_mass: f32 = damage
-        .bodies
-        .iter()
-        .flat_map(|b| &b.masses)
-        .map(|(_, m)| m)
-        .sum();
+    thrust.clear();
+    thrust.resize(rig.joints.len(), 0.);
     for (_, Motor(i), mut joint) in joints.iter_mut().filter(|(e, _, _)| bodies.contains(e)) {
         let spec = &rig.joints[*i];
         let (position, velocity, activity) = targets[*i];
@@ -188,17 +147,11 @@ pub(crate) fn motors_for(
         } else {
             (if spec.electricity > 0.0 { e } else { 1.0 }) * (if spec.air > 0.0 { a } else { 1.0 })
         };
-        let data = joint.data.as_mut();
         if spec.kind == ActuatorKind::Spin {
-            data.set_motor_model(
-                axis,
-                if wheel_radii[*i].is_some() {
-                    MotorModel::ForceBased
-                } else {
-                    MotorModel::AccelerationBased
-                },
-            );
+            let drive = commands.get(spec.component).map_or(0., |c| c.drive);
+            thrust[*i] = tyres::thrust(spec.force, drive, supply, fraction);
         }
+        let data = joint.data.as_mut();
         let burst = matches!(spec.kind, ActuatorKind::Burst | ActuatorKind::BurstPiston);
         if burst {
             let target = position.unwrap_or(spec.start);
@@ -228,10 +181,6 @@ pub(crate) fn motors_for(
             }
         } else if let Some(position) = position {
             data.set_motor_position(axis, position, tuning.servo_stiffness, tuning.servo_damping);
-        } else if wheel_radii[*i].is_some() {
-            // Wheel control uses a torque response, independent of the tyre's
-            // inertia. A mass-normalized gain makes small wheels stall in turns.
-            data.set_motor_velocity(axis, velocity, tuning.wheel_motor_damping);
         } else {
             data.set_motor_velocity(axis, velocity, tuning.motor_damping);
         }
@@ -240,13 +189,7 @@ pub(crate) fn motors_for(
         } else {
             spec.force
         };
-        let torque = (native_torque * tuning.motor_force_scale).min(wheel_radii[*i].map_or(
-            f32::INFINITY,
-            |radius| {
-                connected_mass * tuning.wheel_drive_acceleration * radius
-                    / (wheel_drives * coherence.max(0.001))
-            },
-        ));
+        let torque = native_torque * tuning.motor_force_scale;
         data.set_motor_max_force(
             axis,
             if spec.kind == ActuatorKind::Passive {

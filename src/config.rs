@@ -22,10 +22,6 @@ pub struct GarageConfig {
     pub smooth_wheel_contacts: bool,
     /// Native impact strength -> HP in this solver; independent of mesh density.
     pub impact_damage_scale: f32,
-    /// Weight/radius based drive torque budget, in m/s². Does not limit RPM.
-    pub wheel_drive_acceleration: f32,
-    /// Torque response per rad/s of wheel-speed error, independent of inertia.
-    pub wheel_motor_damping: f32,
 }
 impl Default for GarageConfig {
     fn default() -> Self {
@@ -38,8 +34,6 @@ impl Default for GarageConfig {
             strike_force_scale: 1.6,
             smooth_wheel_contacts: true,
             impact_damage_scale: 0.25,
-            wheel_drive_acceleration: 8.0,
-            wheel_motor_damping: 100.0,
         }
     }
 }
@@ -65,8 +59,6 @@ impl Config {
             config.garage.strike_speed_scale,
             config.garage.strike_force_scale,
             config.garage.impact_damage_scale,
-            config.garage.wheel_drive_acceleration,
-            config.garage.wheel_motor_damping,
         ];
         if positive.iter().any(|v| !v.is_finite() || *v <= 0.) {
             return Err("Invalid scene/robot parameters in configuration".into());

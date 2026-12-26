@@ -6,11 +6,21 @@ use arena_runtime::{
     content::{FileTextures, TextureBytes, TextureSource},
     render::{self, RenderSettings, TextureCache},
 };
+use bevy_rapier3d::rapier::dynamics::SpringCoefficients;
 use ra2_formats::{
     assembly::{self, ResolvedComponent},
     components::{ComponentDefinition, normalize},
 };
 use std::sync::Arc;
+/// Solver steps per tick on top of Rapier's own four.
+const EXTRA_SOLVER_ITERATIONS: usize = 16;
+/// Rapier's default joint closes any gap within one solver step, at any speed. When a wall stops
+/// a hinged weapon and the chassis runs on, each solver step adds another push, and the wall
+/// throws the robot back faster than it came. Softer hinges give about a millimetre while driving.
+const JOINT_SOFTNESS: SpringCoefficients<f32> = SpringCoefficients {
+    natural_frequency: 300.,
+    damping_ratio: 1.,
+};
 struct Paint<'a>(&'a [u8]);
 impl TextureSource for Paint<'_> {
     fn read(&self, _: &str) -> Result<TextureBytes, String> {
@@ -112,14 +122,13 @@ pub(crate) fn robot(
                     parts
                         .wheels
                         .push((i, cylinder.inner_shape.radius + cylinder.border_radius));
-                    // Passive/caster wheels keep Rapier friction. In particular,
-                    // a caster may share the chassis body: disabling its whole
-                    // compound material would also remove hull-floor friction.
-                    if rig
-                        .joints
-                        .iter()
-                        .any(|j| j.child == body_index && j.kind == ActuatorKind::Spin)
-                    {
+                    // Wheels on a spin motor, a steering unit or an axle mount, as in the
+                    // original (4dbf90). Others may share the chassis body, whose friction
+                    // has to stay.
+                    if rig.joints.iter().any(|j| {
+                        j.child == body_index
+                            && matches!(j.kind, ActuatorKind::Spin | ActuatorKind::Passive)
+                    }) {
                         let ground_reach = asset
                             .model
                             .object(definitions[i].value("contact"))
@@ -327,12 +336,14 @@ pub(crate) fn robot(
                 Velocity::zero(),
                 Sleeping::disabled(),
                 Ccd::enabled(),
-                AdditionalSolverIterations(16),
+                AdditionalSolverIterations(EXTRA_SOLVER_ITERATIONS),
                 Friction {
-                    coefficient: if treads.0.is_empty() { friction } else { 0. },
-                    combine_rule: if !treads.0.is_empty() {
-                        CoefficientCombineRule::Min
-                    } else if wheel_contact {
+                    coefficient: if treads.0.is_empty() {
+                        friction
+                    } else {
+                        tyres::FRICTION
+                    },
+                    combine_rule: if treads.0.is_empty() && wheel_contact {
                         CoefficientCombineRule::Max
                     } else {
                         CoefficientCombineRule::Average
@@ -437,6 +448,7 @@ pub(crate) fn robot(
         .local_anchor1(parent)
         .local_anchor2(child)
         .contacts_enabled(false)
+        .softness(JOINT_SOFTNESS)
         .build();
         let motor_axis = if linear {
             JointAxis::LinX
@@ -494,4 +506,54 @@ pub(crate) fn read(catalog: &Catalog, path: &str) -> Result<(Model, FileTextures
         .decode(&std::fs::read(file).map_err(|e| e.to_string())?)?
         .model;
     Ok((model, FileTextures::new(file.parent().unwrap())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_rapier3d::rapier::prelude::{ColliderBuilder, PhysicsWorld, RigidBodyBuilder};
+
+    #[test]
+    fn a_wall_does_not_throw_a_chassis_off_its_hinged_weapon() {
+        let speed = 18.;
+        let mut worst = 0_f32;
+        for offset in 0..20 {
+            let mut world = PhysicsWorld::new();
+            world.integration_parameters.dt = crate::STEP as f32;
+            world.gravity = Vec3::ZERO;
+            world.insert_collider(
+                ColliderBuilder::cuboid(5., 5., 0.5).translation(Vec3::Z * -0.5),
+                None,
+            );
+            // The wall is met at another moment of the step each time.
+            let start = 2. + offset as f32 * 0.005;
+            let mut body = |z: f32, half: Vec3, mass: f32| {
+                let body = world.insert_body(
+                    RigidBodyBuilder::dynamic()
+                        .translation(Vec3::Z * z)
+                        .linvel(Vec3::Z * -speed)
+                        .additional_solver_iterations(EXTRA_SOLVER_ITERATIONS),
+                );
+                let collider = ColliderBuilder::cuboid(half.x, half.y, half.z).mass(mass);
+                world.insert_collider(collider, Some(body));
+                body
+            };
+            let chassis = body(start + 1., Vec3::new(0.8, 0.2, 0.8), 400.);
+            let weapon = body(start, Vec3::new(0.3, 0.3, 0.05), 45.);
+            let joint = GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+                .local_anchor1(Vec3::Z * -0.8)
+                .local_anchor2(Vec3::Z * 0.2)
+                .local_axis1(Vec3::Z)
+                .local_axis2(Vec3::Z)
+                .contacts_enabled(false)
+                .softness(JOINT_SOFTNESS)
+                .build();
+            world.insert_impulse_joint(chassis, weapon, joint.raw);
+            for _ in 0..60 {
+                world.step();
+                worst = worst.max(world.bodies[chassis].linvel().z);
+            }
+        }
+        assert!(worst < speed, "came at {speed} m/s, left at {worst:.1}");
+    }
 }

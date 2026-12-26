@@ -9,7 +9,5 @@
         strike_force_scale: 1.6,
         // Native linear impact strength, calibrated for Rapier world units.
         impact_damage_scale: 0.25,
-        wheel_drive_acceleration: 8.0,
-        wheel_motor_damping: 100.0,
     ),
 )
