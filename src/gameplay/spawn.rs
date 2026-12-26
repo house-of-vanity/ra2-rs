@@ -48,7 +48,8 @@ pub(crate) fn robot(
         let a = catalog
             .components
             .get(&normalize(&c.definition))
-            .ok_or_else(|| format!("Missing component {}", c.definition))?;
+            // The message box draws the two characters `\n` as a line break.
+            .ok_or_else(|| format!("Missing component {}", c.definition.replace('\\', "/")))?;
         models.push(ResolvedComponent {
             key: a.key.clone(),
             model: ra2_formats::pose::bind_model(&a.model, &a.definition)

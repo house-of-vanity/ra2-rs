@@ -468,7 +468,7 @@ pub(crate) fn lifecycle(
                 );
                 if let Err(error) = spawned {
                     robot.clear(&mut commands);
-                    return Err(error);
+                    return Err(format!("{}: {error}", entry.robot.name));
                 }
                 robot.active = true;
                 s.robots.push(robot);
