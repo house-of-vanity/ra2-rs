@@ -134,6 +134,11 @@ fn surface_height(shapes: &[(Transform, Collider)], start: Vec3) -> Result<f32, 
         .max_by(f32::total_cmp)
         .ok_or_else(|| format!("No native collision surface under start {start:?}"))
 }
+/// Upright on the floor, facing the way the start point does.
+fn start_pose(point: Mat4, floor: f32) -> Transform {
+    let facing = point.transform_vector3(Vec3::NEG_Z).with_y(0.);
+    Transform::from_translation(point.w_axis.truncate().with_y(floor)).looking_to(facing, Vec3::Y)
+}
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn(
     commands: &mut Commands,
@@ -490,15 +495,12 @@ fn spawn_inner(
             descriptor.name
         ));
     }
-    let centre = state.bounds.map_or(Vec3::ZERO, |(a, b)| (a + b) * 0.5);
     let starts = starts
         .iter()
         .take(4)
         .map(|a| {
-            let mut p = a.transform.w_axis.truncate();
-            p.y = surface_height(&collision_shapes, p)?;
-            Ok(Transform::from_translation(p)
-                .looking_at(Vec3::new(centre.x, p.y, centre.z), Vec3::Y))
+            let floor = surface_height(&collision_shapes, a.transform.w_axis.truncate())?;
+            Ok(start_pose(a.transform, floor))
         })
         .collect::<Result<Vec<_>, String>>()?;
     let ground = starts
@@ -743,6 +745,38 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn a_robot_starts_upright_and_faces_the_way_its_start_point_does() {
+        let edge = Vec3::new(1., 0., 1.).normalize();
+        let point = Transform::from_xyz(2.4, 0.6, 2.4).looking_to(edge, Vec3::Y);
+        let start = start_pose(point.to_matrix(), 0.5);
+        assert_eq!(start.translation, Vec3::new(2.4, 0.5, 2.4));
+        assert!(start.forward().abs_diff_eq(edge, 1e-5));
+
+        // No stock arena tilts its start points. A fan-made one could.
+        let tilted = start_pose(point.to_matrix() * Mat4::from_rotation_x(0.5), 0.5);
+        assert!(tilted.rotation.abs_diff_eq(start.rotation, 1e-5));
+        for aimless in [
+            Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            Mat4::ZERO,
+        ] {
+            let start = start_pose(aimless, 0.5);
+            assert!(start.is_finite() && start.up().abs_diff_eq(Vec3::Y, 1e-5));
+        }
+    }
+
+    /// Where the four robots look at the start of a match in the original, as its
+    /// `plus.getDirection` reports it. Its z is minus ours.
+    fn facing_in_the_original(arena: &str) -> &'static [[f32; 2]] {
+        const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        match arena {
+            "clawtop" => &[[-D, -D], [D, D], [-D, D], [D, -D]],
+            "compressor" => &[[0., 1.], [0., -1.], [0., -1.], [0., 1.]],
+            "parkinglot" => &[[D, -D], [-D, D], [D, D], [-D, -D]],
+            _ => &[],
+        }
+    }
+
     /// Exercise native frames, proxies, hidden colliders, four starts and cleanup,
     /// including both the articulated and hazards-disabled variants, without a GPU.
     #[test]
@@ -817,6 +851,15 @@ mod tests {
                     .unwrap()
                     .unwrap_or_else(|e| panic!("{} hazards={enabled}: {e}", descriptor.name));
                 assert_eq!(loaded.starts.len(), 4);
+                let native = facing_in_the_original(&descriptor.key);
+                for (start, &facing) in loaded.starts.iter().zip(native) {
+                    assert!(
+                        start.forward().xz().distance(facing.into()) < 0.01,
+                        "{}: {:?}, not {facing:?}",
+                        descriptor.name,
+                        start.forward()
+                    );
+                }
                 assert_eq!(
                     loaded.traps.len(),
                     if enabled { descriptor.hazards.len() } else { 0 }
