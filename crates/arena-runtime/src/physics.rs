@@ -381,6 +381,9 @@ pub fn scenery(
             let [(i, j), (k, l)] = shared[..] else {
                 continue;
             };
+            if j == l {
+                continue;
+            }
             let apex = b[3 - j - l];
             if (apex - a[i]).normalize_or_zero().dot(normal) > WALL {
                 continue;
@@ -468,6 +471,18 @@ mod tests {
             world.insert(RigidBodyBuilder::fixed(), floor);
         }
         (world, body)
+    }
+
+    #[test]
+    fn a_repeated_corner_is_not_a_shared_edge() {
+        let vertices = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
+        scenery(
+            &vertices,
+            &[[0, 0, 1], [0, 2, 3]],
+            &Transform::IDENTITY,
+            &[],
+        )
+        .unwrap();
     }
 
     /// Slides a hull that rides on a sharp keel over the middle at 8 m/s, without friction.
