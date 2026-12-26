@@ -357,3 +357,68 @@ fn native_ai_robots_approach_and_contact_each_other() {
         "no damage attributed to the opposing robot: HP loss {damage:?}"
     );
 }
+
+/// Scout can't get up by itself, so it goes on trying.
+#[test]
+#[ignore = "requires original Scout and garage assets (RA2_GAME_DIR)"]
+fn native_robot_on_its_back_fires_once_a_second() {
+    let (mut app, _) = native_garage("AI/Team0/Bot0.bot");
+    app.init_resource::<crate::multiplayer::Multiplayer>();
+    for _ in 0..240 {
+        app.update();
+    }
+    let context = app.world().resource::<Garage>().context;
+    let mut scout = std::mem::replace(
+        &mut app.world_mut().resource_mut::<Garage>().instance,
+        RobotInstance::new(0, context, GarageConfig::default()),
+    );
+    scout.id = 2;
+    scout.running = true;
+    let bodies = scout.bodies.clone();
+    let root = *app.world().get::<Transform>(bodies[0]).unwrap();
+    let over = Quat::from_axis_angle(root.rotation * Vec3::Z, std::f32::consts::PI);
+    for body in &bodies {
+        let mut pose = app.world_mut().get_mut::<Transform>(*body).unwrap();
+        pose.translation =
+            root.translation + Vec3::Y + over * (pose.translation - root.translation);
+        pose.rotation = over * pose.rotation;
+    }
+    // Upright it would drive to this opponent, which stands behind it.
+    let behind = root.translation + root.rotation * Vec3::Z * 4.;
+    let target = app
+        .world_mut()
+        .spawn((RobotBody, Transform::from_translation(behind)))
+        .id();
+    let mut opponent = RobotInstance::new(1, context, GarageConfig::default());
+    opponent.running = true;
+    opponent.bodies.push(target);
+    opponent.damage.bodies.push(BodyParts::default());
+    app.insert_resource(Session {
+        context,
+        phase: Phase::Playing,
+        robots: vec![opponent, scout],
+        ..default()
+    });
+    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
+    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    let mut shots = vec![];
+    let mut stroke = 0.;
+    for step in 0..480 {
+        app.update();
+        let pose = app.world().get::<Transform>(bodies[0]).unwrap();
+        assert!((pose.rotation * Vec3::Y).y < 0., "Scout got up");
+        let scout = &app.world().resource::<Session>().robots[1];
+        assert!(scout.commands.iter().all(|c| c.drive == 0.), "Scout drives");
+        // The time left of a stroke only grows when the flipper is fired.
+        let left = scout.states.iter().map(|s| s.burst_time).fold(0., f32::max);
+        if left > stroke {
+            shots.push(step);
+        }
+        stroke = left;
+    }
+    assert_eq!(shots.len(), 4, "{shots:?}");
+    assert!(
+        shots.windows(2).all(|pair| pair[1] - pair[0] == 120),
+        "{shots:?}"
+    );
+}

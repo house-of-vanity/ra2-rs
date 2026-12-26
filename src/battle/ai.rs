@@ -1,5 +1,5 @@
 //! Computer players use the same controller and actuator path as human players.
-use super::{Phase, Session, ai_controls, ai_tactics};
+use super::{Phase, Session, ai_controls, ai_righting::Righting, ai_tactics};
 use crate::{
     frontend::{Navigation, Page},
     gameplay::RobotBody,
@@ -19,6 +19,7 @@ pub(super) struct Brain {
     height_timer: f32,
     height_target: Option<u32>,
     stuck: StuckPolicy,
+    righting: Righting,
 }
 
 #[derive(Default)]
@@ -199,6 +200,10 @@ pub(crate) fn update(
             height_timer: 0.0,
             height_target: None,
             stuck: StuckPolicy::default(),
+            righting: Righting::new(
+                &std::fs::read_to_string(catalog.root.join("AI/Bindings.py")).unwrap_or_default(),
+                &document.name,
+            ),
         });
         brain.scan_timer -= crate::STEP as f32;
         let rescan = brain.scan_timer <= 0.0;
@@ -315,6 +320,15 @@ pub(crate) fn update(
             turn: if waiting { 0.0 } else { turn },
             fire: false,
         };
+        let upside_down = poses
+            .get(body)
+            .is_ok_and(|p| (p.rotation * Vec3::Y).y < 0.0);
+        let righting = brain.righting.update(upside_down);
+        if righting.is_some_and(|intent| intent.fire) {
+            // The scripts press the trigger whether or not the weapon has reloaded.
+            brain.controls.skip_reload();
+        }
+        let intent = righting.unwrap_or(intent);
         let resources = (rig.electrical.capacity <= 0.0 || rig.electrical.fraction() > 0.08)
             && (rig.pneumatic.capacity <= 0.0 || rig.pneumatic.fraction() > 0.08);
         let (fire, spin_up) = weapon_intent(
@@ -324,9 +338,13 @@ pub(crate) fn update(
             &brain.obstacles,
             resources && !waiting && decision.tactic != ai_tactics::Tactic::Recover,
         );
-        let samples = brain
-            .controls
-            .samples_with_spin(ai_controls::Intent { fire, ..intent }, spin_up);
+        let samples = brain.controls.samples_with_spin(
+            ai_controls::Intent {
+                fire: fire || intent.fire,
+                ..intent
+            },
+            spin_up,
+        );
         let mut commands = robot.controls.evaluate(document, &samples);
         for (command, old) in commands.iter_mut().zip(&robot.commands) {
             command.fire |= old.fire;
