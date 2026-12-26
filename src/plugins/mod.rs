@@ -13,14 +13,16 @@ struct Registered {
     item: PluginItem,
     add: fn(&mut App),
 }
-const REGISTRY: &[Registered] = &[Registered {
-    item: PluginItem {
-        id: enhanced_menus::ID,
-        name: "Enhanced Menus",
-        description: "Import Bot fills an empty slot without selecting it",
+const REGISTRY: &[Registered] = &[
+    Registered {
+        item: PluginItem {
+            id: enhanced_menus::ID,
+            name: "Enhanced Menus",
+            description: "Import Bot fills an empty slot without selecting it",
+        },
+        add: enhanced_menus::add,
     },
-    add: enhanced_menus::add,
-}];
+];
 
 fn is_on(id: &str, settings: &EngineSettings, options: &Options) -> bool {
     settings.plugins.contains(id) || options.plugins.contains(id)
