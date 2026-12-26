@@ -35,7 +35,7 @@ impl StuckPolicy {
         target: Option<(u32, Vec2)>,
         position: Vec2,
         recovering: bool,
-        counting_out: bool,
+        keep_driving: bool,
         dt: f32,
     ) -> bool {
         let Some((id, target_position)) = target else {
@@ -64,8 +64,7 @@ impl StuckPolicy {
         self.recovering = recovering;
         if self.wait > 0.0 {
             self.wait = (self.wait - dt).max(0.0);
-            // Saving energy is not worth being counted out for standing still.
-            return !counting_out;
+            return !keep_driving;
         }
         false
     }
@@ -80,6 +79,7 @@ pub(crate) fn update(
     arena_poses: Query<&Transform, Without<RobotBody>>,
     mut brains: Local<BTreeMap<u32, Brain>>,
     mut facing_cache: Local<BTreeMap<Entity, f32>>,
+    priority: Option<Res<super::DrivePriority>>,
 ) {
     if (session.network && (!session.authority || session.net_waiting || session.net_paused))
         || nav.page != Page::Match
@@ -241,7 +241,9 @@ pub(crate) fn update(
             decision.target.zip(target.map(|p| Vec2::new(p.x, p.z))),
             location,
             decision.tactic == ai_tactics::Tactic::Recover,
-            session.immobility_countdown[robot.id as usize - 1] > 0,
+            priority
+                .as_ref()
+                .is_some_and(|p| p.0[robot.id as usize - 1]),
             crate::STEP as f32,
         );
         if brain.height_target != decision.target {
@@ -464,7 +466,7 @@ mod tests {
         }
         assert!(state.update(target, Vec2::ZERO, true, false, 0.1));
         assert!(state.update(target, Vec2::ZERO, false, false, 0.1));
-        // The immobility countdown is showing: move, whatever it costs.
+        // Overriding a pause for one step does not cancel the rest of it.
         assert!(!state.update(target, Vec2::ZERO, false, true, 0.1));
         assert!(state.update(target, Vec2::ZERO, false, false, 0.1));
         let moved = Some((1, Vec2::new(7.0, 0.0)));

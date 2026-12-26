@@ -41,6 +41,7 @@ fn android_main(app: AndroidApp) {
         destruction_check: false,
         damage_demo: false,
         damage_check: false,
+        plugins: Default::default(),
     });
     // Quit means quit: end the process instead of leaving it cached in the background.
     std::process::exit(0);

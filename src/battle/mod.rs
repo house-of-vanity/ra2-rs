@@ -30,6 +30,10 @@ pub(crate) enum Phase {
     Playing,
     Finished(Option<usize>),
 }
+/// Slots whose drive commands take precedence over the AI's energy-saving pause.
+#[derive(Resource, Default)]
+pub(crate) struct DrivePriority(pub [bool; 4]);
+
 #[derive(Resource)]
 pub(crate) struct Session {
     pub network: bool,

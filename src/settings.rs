@@ -4,7 +4,7 @@ use bevy::{
     window::{MonitorSelection, PresentMode, WindowMode},
 };
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 // Keep saved linear percentages compatible with earlier settings files.
 // Equal slider travel gives finer gain changes near silence.
@@ -29,6 +29,8 @@ pub struct EngineSettings {
     pub ui_appearance: String,
     /// Local player identity, restored before the multiplayer screen is built.
     pub multiplayer_name: String,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub plugins: BTreeSet<String>,
     // Linear gain in percent. Older RON files store whole percentages.
     pub music_volume: f32,
     pub game_volume: f32,
@@ -48,6 +50,7 @@ impl Default for EngineSettings {
             multiplayer_name: "Player".into(),
             music_volume: volume_gain_percent(30.),
             game_volume: volume_gain_percent(30.),
+            plugins: default(),
         }
     }
 }
@@ -189,12 +192,15 @@ mod tests {
             fullscreen: true,
             msaa: 8,
             music_volume: 0.,
+            plugins: ["from-another-build".into()].into(),
             ..default()
         };
         let restored: EngineSettings = ron::from_str(&ron::to_string(&s).unwrap()).unwrap();
         assert_eq!(s, restored);
         assert!(restored.validate().is_ok());
         let legacy: EngineSettings = ron::from_str("(version:1,music_volume:35)").unwrap();
+        assert!(legacy.plugins.is_empty());
+        assert!(!ron::to_string(&legacy).unwrap().contains("plugins"));
         assert_eq!(legacy.multiplayer_name, "Player");
         assert_eq!(volume_position(legacy.game_volume), 30.);
         assert_eq!(volume_position(EngineSettings::default().music_volume), 30.);
