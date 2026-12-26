@@ -145,6 +145,7 @@ pub(crate) fn robot(
                             );
                         treads.0.push(tyres::Tread {
                             component: i,
+                            ground: default(),
                             ground_reach,
                             center: (inverse * assembly.parts[i].transform)
                                 .transform_point3(center),

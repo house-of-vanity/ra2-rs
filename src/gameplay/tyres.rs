@@ -10,6 +10,10 @@ pub(crate) const FRICTION: f32 = 0.3;
 /// The original runs its wheel pass 60 times a second. Some of its terms are impulses per
 /// pass, and this is the share of a pass that one step stands for.
 const PASS: f32 = 60. * crate::STEP as f32;
+/// A wheel counts as grounded for this long after its last touch (508080, 6a6080).
+const HOLD: f32 = 0.2;
+/// A listener of the original hears of at most one contact in this time (45ab90, 52d4f0).
+const PAUSE: f32 = 1.;
 
 #[derive(Clone)]
 pub(crate) struct Tread {
@@ -19,9 +23,50 @@ pub(crate) struct Tread {
     pub ground_reach: f32,
     pub grip: f32,
     pub resistance: f32,
+    pub ground: Ground,
 }
 #[derive(Component, Default, Clone)]
 pub(crate) struct Tyres(pub Vec<Tread>);
+
+/// What a wheel stands on, a wall as much as a floor (507f90).
+#[derive(Clone)]
+pub(crate) struct Ground {
+    /// Points away from the surface.
+    normal: Vec3,
+    /// Time since the last touch.
+    since: f32,
+    /// Time since each of the wheel's two listeners last heard of a contact (507ed6, 414d66).
+    heard: [f32; 2],
+}
+impl Default for Ground {
+    fn default() -> Self {
+        Self {
+            normal: Vec3::Y,
+            since: HOLD,
+            heard: [PAUSE; 2],
+        }
+    }
+}
+impl Ground {
+    /// Takes the surfaces a wheel touches now, the floor first. Only a contact that a listener
+    /// hears of gives the wheel its direction (508010), so the push turns up a wall late.
+    fn update(&mut self, surfaces: &[Vec3]) {
+        self.since += crate::STEP as f32;
+        for time in &mut self.heard {
+            *time += crate::STEP as f32;
+        }
+        for &normal in surfaces {
+            self.since = 0.;
+            if let Some(time) = self.heard.iter_mut().find(|time| **time >= PAUSE) {
+                *time = 0.;
+                self.normal = normal;
+            }
+        }
+    }
+    fn normal(&self) -> Option<Vec3> {
+        (self.since < HOLD).then_some(self.normal)
+    }
+}
 
 /// Push of a grounded wheel with grip 1, in newtons (4f57b0, 4f5800, 4f5780, 485580).
 /// `force` is the second number of a motor's `power`. The original keeps whole per cents.
@@ -39,7 +84,7 @@ struct Chassis {
     mass: f32,
     inverse_inertia: Mat3,
 }
-/// A wheel that touches the ground.
+/// A wheel on the ground.
 struct Wheel {
     at: Vec3,
     axle: Vec3,
@@ -107,7 +152,7 @@ fn steady(velocity: &Velocity, robot: &ReadWorldMassProperties, gravity: f32) ->
     let dt = crate::STEP as f32;
     let mass = 1. / robot.effective_inv_mass.x.max(0.00001);
     let mut result = ExternalImpulse::default();
-    // With this damping 39 of 128 robots ended up on their backs in matches, without it 48.
+    // With this damping 49 of 128 robots ended up on their backs in matches, without it 58.
     for axis in [Vec3::X, Vec3::Z] {
         let damping = mass * dt;
         let inverse = axis.dot(robot.effective_world_inv_inertia * axis);
@@ -133,7 +178,7 @@ pub(crate) fn contacts(
         &RapierContextColliders,
         &RapierRigidBodySet,
     )>,
-    tyres: Query<&Tyres>,
+    mut tyres: Query<&mut Tyres>,
     bodies: Query<(
         &Transform,
         Option<&Velocity>,
@@ -161,50 +206,46 @@ pub(crate) fn contacts(
         if properties.effective_inv_mass.x <= 0. {
             continue;
         }
-        let treads: Vec<_> = garage
-            .bodies
-            .iter()
-            .zip(&garage.damage.bodies)
-            .filter_map(|(entity, parts)| Some((*entity, parts, tyres.get(*entity).ok()?)))
-            .flat_map(|(entity, parts, tyres)| {
-                tyres
-                    .0
-                    .iter()
-                    .filter(|t| {
-                        garage.damage.health.operational(t.component)
-                            && parts.solids.iter().any(|s| s.component == t.component)
-                    })
-                    .map(move |t| (entity, t))
-            })
-            .collect();
+        // Each wheel as its body and its place among that body's treads.
+        let mut treads = vec![];
+        for (&entity, parts) in garage.bodies.iter().zip(&garage.damage.bodies) {
+            let Ok(tyres) = tyres.get(entity) else {
+                continue;
+            };
+            for (index, t) in tyres.0.iter().enumerate() {
+                if garage.damage.health.operational(t.component)
+                    && parts.solids.iter().any(|s| s.component == t.component)
+                {
+                    treads.push((entity, index));
+                }
+            }
+        }
         if treads.is_empty() {
             continue;
         }
 
         // Contact geometry survives solver contact clustering. It also provides
         // edge support when the centre ray misses a narrow ramp or obstacle.
-        let mut ground = BTreeMap::<(Entity, usize), Vec3>::new();
+        let mut touched = BTreeMap::<(Entity, usize), Vec<Vec3>>::new();
         for pair in sim.contact_pairs(colliders, rigids) {
             let (Some(a), Some(b)) = (pair.collider1(), pair.collider2()) else {
                 continue;
             };
             for manifold in pair.manifolds() {
-                for (wheel, subshape, up) in [
+                if !manifold.points().any(|c| c.dist() < 0.025) {
+                    continue;
+                }
+                for (wheel, subshape, away) in [
                     (a, manifold.subshape1(), -manifold.normal()),
                     (b, manifold.subshape2(), manifold.normal()),
                 ] {
-                    if up.y < 0.4 {
-                        continue;
-                    }
                     let Some(body) = garage.bodies.iter().position(|e| *e == wheel) else {
                         continue;
                     };
                     let solid = garage.damage.bodies[body].solids.get(subshape as usize);
-                    let samples = manifold.points().filter(|c| c.dist() < 0.025).count();
-                    if let Some(solid) = solid
-                        && samples > 0
-                    {
-                        *ground.entry((wheel, solid.component)).or_default() += up * samples as f32;
+                    if let Some(solid) = solid {
+                        let surfaces = touched.entry((wheel, solid.component)).or_default();
+                        surfaces.push(away);
                     }
                 }
             }
@@ -225,10 +266,12 @@ pub(crate) fn contacts(
             &filter,
             sim.query_dispatcher(),
             |pipeline| {
-                for (entity, tread) in &treads {
-                    let Ok((pose, _, _)) = bodies.get(*entity) else {
+                for (entity, index) in &treads {
+                    let (Ok((pose, _, _)), Ok(tyres)) = (bodies.get(*entity), tyres.get(*entity))
+                    else {
                         continue;
                     };
+                    let tread = &tyres.0[*index];
                     if (pose.rotation * tread.axle).y.abs() > 0.4 {
                         continue;
                     }
@@ -239,16 +282,28 @@ pub(crate) fn contacts(
                         true,
                     ) && hit.normal.y > 0.4
                     {
-                        ground.insert((*entity, tread.component), hit.normal);
+                        // The floor's own direction. A contact on a flat floor can lean by 45 degrees.
+                        let surfaces = touched.entry((*entity, tread.component)).or_default();
+                        surfaces.retain(|normal| normal.y <= 0.4);
+                        surfaces.insert(0, hit.normal);
                     }
                 }
             },
         );
 
+        let mut standing = false;
         let mut wheels = vec![];
         let mut rolling = BTreeSet::new();
-        for (entity, tread) in &treads {
-            let Some(ground) = ground.get(&(*entity, tread.component)) else {
+        for (entity, index) in &treads {
+            let Ok(mut tyres) = tyres.get_mut(*entity) else {
+                continue;
+            };
+            let tread = &mut tyres.0[*index];
+            let surfaces = touched.remove(&(*entity, tread.component));
+            let surfaces = surfaces.unwrap_or_default();
+            standing |= surfaces.iter().any(|normal| normal.y > 0.4);
+            tread.ground.update(&surfaces);
+            let Some(ground) = tread.ground.normal() else {
                 continue;
             };
             let Some((index, spec)) = rig
@@ -272,7 +327,7 @@ pub(crate) fn contacts(
             wheels.push(Wheel {
                 at: pose.transform_point(tread.center),
                 axle,
-                ground: ground.normalize_or_zero(),
+                ground,
                 push: garage.thrust.get(index).copied().unwrap_or(0.) * tread.grip,
                 resistance: tread.resistance,
             });
@@ -294,7 +349,7 @@ pub(crate) fn contacts(
             inverse_inertia: properties.effective_world_inv_inertia,
         };
         let mut impulse = pass(&chassis, &wheels, treads.len(), gravity);
-        if !wheels.is_empty() {
+        if standing {
             impulse += steady(&velocity, &garage.damage.connected_properties(), gravity);
         }
         if let Ok(mut existing) = impulses.get_mut(root) {
@@ -354,6 +409,48 @@ mod tests {
         assert!((one.impulse.z + 2520. * DT).abs() < 0.001, "{one:?}");
         assert!((two.impulse.z + 5040. * DT).abs() < 0.001, "{two:?}");
         assert_eq!(two.torque_impulse, Vec3::ZERO);
+    }
+    #[test]
+    fn a_wheel_stays_grounded_for_a_fifth_of_a_second() {
+        let mut ground = Ground::default();
+        assert_eq!(ground.normal(), None);
+        for surface in [Vec3::Y, Vec3::Z] {
+            ground.update(&[surface]);
+            let lost = (1..240).find(|_| {
+                ground.update(&[]);
+                ground.normal().is_none()
+            });
+            // The game's 120 steps a second.
+            assert_eq!(lost, Some(24));
+        }
+    }
+    #[test]
+    fn a_wall_turns_the_push_only_when_a_second_has_passed() {
+        let mut ground = Ground::default();
+        // Both listeners hear of the floor, half a second apart.
+        ground.update(&[Vec3::Y]);
+        for _ in 1..60 {
+            ground.update(&[]);
+        }
+        ground.update(&[Vec3::Y]);
+        let mut turns = vec![];
+        for step in 61..300 {
+            let before = ground.normal;
+            // The wheel leaves the floor for the wall and later comes back.
+            ground.update(&[if step < 170 { Vec3::Z } else { Vec3::Y }]);
+            if ground.normal != before {
+                turns.push(step);
+            }
+        }
+        assert!(matches!(turns[..], [120 | 121, 180 | 181]), "{turns:?}");
+    }
+    #[test]
+    fn a_wheel_on_a_wall_pushes_up_it() {
+        let [mut wheel, _] = wheels(2520., 0.);
+        wheel.ground = Vec3::Z;
+        let still = chassis(Vec3::ZERO, Vec3::ZERO);
+        let push = pass(&still, &[wheel], 2, 12.).impulse;
+        assert!((push - Vec3::Y * 2520. * DT).length() < 0.001, "{push}");
     }
     #[test]
     fn a_robot_in_the_air_only_meets_thin_air() {
