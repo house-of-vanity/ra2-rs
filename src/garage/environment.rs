@@ -49,15 +49,15 @@ pub(crate) fn environment(
     let boundary = model
         .object("h_box")
         .ok_or("Garage boundary mesh is missing")?;
-    let collider = Collider::trimesh(
-        boundary.positions().collect(),
-        boundary
-            .faces
-            .iter()
-            .map(|f| f.vertices.map(|i| i as u32))
-            .collect(),
-    )
-    .map_err(|e| e.to_string())?;
+    let vertices: Vec<_> = boundary.positions().collect();
+    let faces: Vec<_> = boundary
+        .faces
+        .iter()
+        .map(|f| f.vertices.map(|i| i as u32))
+        .collect();
+    let standing = start(catalog)?.translation + Vec3::Y * 0.1;
+    let collider =
+        arena_runtime::physics::scenery(&vertices, &faces, &Transform::IDENTITY, &[standing])?;
     let collision = commands
         .spawn((
             Name::new("Garage walls and floor"),

@@ -88,7 +88,7 @@ fn setup(
     let context = commands
         .spawn((
             GarageContext,
-            RapierContextSimulation::default(),
+            arena_runtime::physics::simulation(),
             RapierConfiguration {
                 physics_pipeline_active: false,
                 ..RapierConfiguration::new(1.0)

@@ -98,7 +98,7 @@ fn display_names(raw: &Model, body: &Body) -> BTreeSet<String> {
     }
     names
 }
-fn shape(model: &Model, body: &Body) -> Result<Option<Collider>, String> {
+fn shape(model: &Model, body: &Body, standing: &[Vec3]) -> Result<Option<Collider>, String> {
     if body.disabled {
         return Ok(None);
     }
@@ -112,21 +112,24 @@ fn shape(model: &Model, body: &Body) -> Result<Option<Collider>, String> {
         return Ok(None);
     };
     // Proxies are reusable local geometry, e.g. both saws/teeth share one authored mesh.
-    let vertices = object.vertices.clone();
-    Ok(Some(
-        Collider::trimesh(
-            vertices,
-            object
-                .faces
-                .iter()
-                .map(|f| f.vertices.map(|i| i as u32))
-                .collect(),
-        )
-        .map_err(|e| format!("{}: {e}", body.name))?,
-    ))
+    let faces: Vec<_> = object
+        .faces
+        .iter()
+        .map(|f| f.vertices.map(|i| i as u32))
+        .collect();
+    arena_runtime::physics::scenery(
+        &object.vertices,
+        &faces,
+        &Transform::from_matrix(body.transform),
+        standing,
+    )
+    .map(Some)
+    .map_err(|e| format!("{}: {e}", body.name))
 }
+/// Native start points lie on the floor; rays towards it begin here.
+const ABOVE_START: Vec3 = Vec3::new(0., 0.1, 0.);
 fn surface_height(shapes: &[(Transform, Collider)], start: Vec3) -> Result<f32, String> {
-    let origin = start + Vec3::Y * 0.1;
+    let origin = start + ABOVE_START;
     shapes
         .iter()
         .filter_map(|(t, c)| c.cast_ray(t.translation, t.rotation, origin, Vec3::NEG_Y, 50., false))
@@ -239,9 +242,23 @@ fn spawn_inner(
         state.camera_shell =
             Some(Collider::trimesh(vertices, triangles).map_err(|e| e.to_string())?);
     }
+    let mut starts = raw
+        .attachments
+        .iter()
+        .filter(|a| {
+            a.properties
+                .get("type")
+                .is_some_and(|v| v.eq_ignore_ascii_case("startpoint"))
+        })
+        .collect::<Vec<_>>();
+    starts.sort_by_key(|a| a.name.clone());
+    let standing: Vec<_> = starts
+        .iter()
+        .map(|a| a.transform.w_axis.truncate() + ABOVE_START)
+        .collect();
     let mut bounds = None;
     for body in &all {
-        let shape = shape(&model, body)?;
+        let shape = shape(&model, body, &standing)?;
         let pose = Transform::from_matrix(body.transform);
         if let Some(collider) = &shape {
             collision_shapes.push((pose, collider.clone()));
@@ -474,16 +491,6 @@ fn spawn_inner(
     if let Some(name) = &descriptor.king_zone {
         state.king = Some(Zone::from_object(&model, name)?);
     }
-    let mut starts = raw
-        .attachments
-        .iter()
-        .filter(|a| {
-            a.properties
-                .get("type")
-                .is_some_and(|v| v.eq_ignore_ascii_case("startpoint"))
-        })
-        .collect::<Vec<_>>();
-    starts.sort_by_key(|a| a.name.clone());
     if starts.len() < 4 {
         return Err(format!(
             "{} has fewer than four native startpoints",
@@ -788,7 +795,7 @@ mod tests {
                 let context = app
                     .world_mut()
                     .spawn((
-                        RapierContextSimulation::default(),
+                        arena_runtime::physics::simulation(),
                         RapierConfiguration::new(1.),
                     ))
                     .id();

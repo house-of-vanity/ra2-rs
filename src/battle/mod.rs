@@ -244,7 +244,7 @@ pub(crate) fn setup(
     session.context = commands
         .spawn((
             MatchContext,
-            RapierContextSimulation::default(),
+            arena_runtime::physics::simulation(),
             RapierConfiguration {
                 physics_pipeline_active: false,
                 ..RapierConfiguration::new(1.)

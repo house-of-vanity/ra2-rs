@@ -41,7 +41,7 @@ pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
         .world_mut()
         .spawn((
             GarageContext,
-            RapierContextSimulation::default(),
+            arena_runtime::physics::simulation(),
             RapierConfiguration::new(1.0),
         ))
         .id();
