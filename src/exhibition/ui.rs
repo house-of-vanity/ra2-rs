@@ -372,6 +372,7 @@ mod tests {
             })
             .init_resource::<State>()
             .init_resource::<crate::multiplayer::Multiplayer>()
+            .init_resource::<crate::settings::EngineSettings>()
             .add_systems(Update, (bind, crate::battle::ui::bind));
         for page in [Page::Exhibition, Page::Match] {
             app.world_mut().resource_mut::<Navigation>().page = page;
