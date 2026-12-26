@@ -596,6 +596,7 @@ fn manifest(options: &crate::Options, config: &crate::config::Config) -> Result<
         include_str!("../gameplay/drive.rs"),
         include_str!("../gameplay/tyres.rs"),
         include_str!("../gameplay/damage.rs"),
+        include_str!("../../crates/ra2-formats/src/pose.rs"),
         include_str!("../gameplay/spawn.rs"),
         include_str!("../../crates/arena-core/src/mechanism.rs"),
     ] {
