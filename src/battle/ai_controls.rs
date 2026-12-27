@@ -237,6 +237,10 @@ impl AiControls {
         }
     }
 
+    pub fn skip_reload(&mut self) {
+        self.cooldown.fill(0);
+    }
+
     /// Generate native input levels indexed by controller and key, each in 0..=1.
     /// The internal native evaluator advances once; the caller must evaluate the
     /// returned samples once as well, including when the robot is disabled.
