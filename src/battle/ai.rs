@@ -1,10 +1,12 @@
 //! Computer players use the same controller and actuator path as human players.
-use super::{Phase, Session, ai_controls, ai_tactics};
+use super::{Phase, Session, ai_controls, ai_route, ai_tactics};
 use crate::{
     frontend::{Navigation, Page},
     gameplay::RobotBody,
 };
+use arena_core::route::Handling;
 use bevy::prelude::*;
+use bevy_rapier3d::prelude::Velocity;
 use std::collections::BTreeMap;
 
 pub(super) struct Brain {
@@ -12,6 +14,7 @@ pub(super) struct Brain {
     tactics: ai_tactics::Tactics,
     controls: ai_controls::AiControls,
     combat_sign: f32,
+    route: ai_route::Follower,
     obstacles: Vec<ai_tactics::Rect>,
     scan_timer: f32,
     waypoint: Option<Vec2>,
@@ -75,10 +78,10 @@ pub(crate) fn update(
     nav: Res<Navigation>,
     net: Res<crate::multiplayer::Multiplayer>,
     catalog: Res<crate::editor::catalog::Catalog>,
-    poses: Query<&Transform, With<RobotBody>>,
+    poses: Query<(&Transform, Option<&Velocity>), With<RobotBody>>,
     arena_poses: Query<&Transform, Without<RobotBody>>,
     mut brains: Local<BTreeMap<u32, Brain>>,
-    mut facing_cache: Local<BTreeMap<Entity, f32>>,
+    mut profiles: Local<BTreeMap<Entity, (f32, Handling)>>,
 ) {
     if (session.network && (!session.authority || session.net_waiting || session.net_paused))
         || nav.page != Page::Match
@@ -86,7 +89,7 @@ pub(crate) fn update(
     {
         if session.robots.is_empty() || session.phase == Phase::Setup {
             brains.clear();
-            facing_cache.clear();
+            profiles.clear();
         }
         return;
     }
@@ -96,12 +99,16 @@ pub(crate) fn update(
         .iter()
         .filter_map(|robot| {
             let body = *robot.bodies.first()?;
-            let pose = poses.get(body).ok()?;
-            let sign = *facing_cache.entry(body).or_insert_with(|| {
-                robot
-                    .document
-                    .as_ref()
-                    .map_or(1.0, |document| combat_sign(document, &catalog))
+            let (pose, _) = poses.get(body).ok()?;
+            let (sign, _) = *profiles.entry(body).or_insert_with(|| {
+                let Some(document) = &robot.document else {
+                    return (1.0, Handling::default());
+                };
+                let bindings = std::fs::read_to_string(catalog.root.join("AI/Bindings.py"))
+                    .unwrap_or_default();
+                let sign = native_combat_sign(&bindings, &document.name)
+                    .unwrap_or_else(|| combat_sign(document, &catalog));
+                (sign, native_handling(&bindings, &document.name))
             });
             let forward = pose.rotation * Vec3::NEG_Z * sign;
             let health = robot
@@ -127,14 +134,17 @@ pub(crate) fn update(
             min: [min.x, min.z],
             max: [max.x, max.z],
         });
-    let positions: BTreeMap<u32, Vec3> = session
+    let positions: BTreeMap<u32, (Vec3, f32)> = session
         .robots
         .iter()
         .filter_map(|robot| {
-            poses
-                .get(*robot.bodies.first()?)
-                .ok()
-                .map(|pose| (robot.id, pose.translation))
+            let (pose, _) = poses.get(*robot.bodies.first()?).ok()?;
+            // OnBridge tests the middle of the chassis, not the floor under it.
+            let height = robot.document.as_ref().map_or(0., |doc| doc.chassis.height);
+            Some((
+                robot.id,
+                (pose.translation, pose.translation.y + height * 0.5),
+            ))
         })
         .collect();
     let objective = if mode == arena_core::match_rules::Mode::KingOfHill {
@@ -164,6 +174,7 @@ pub(crate) fn update(
         .collect();
     let session = &mut *session;
     let geometry = &session.arena_state.ai_obstacles;
+    let routes = session.arena_state.routes.as_ref();
     let session_network = session.network;
     for robot in &mut session.robots {
         if (if session_network {
@@ -191,7 +202,8 @@ pub(crate) fn update(
             body,
             tactics: ai_tactics::Tactics::new(robot.id as u64),
             controls: ai_controls::AiControls::new(ai_controls::WiringAnalysis::new(document, rig)),
-            combat_sign: combat_sign(document, &catalog),
+            combat_sign: profiles[&body].0,
+            route: ai_route::Follower::new(profiles[&body].1),
             obstacles: Vec::new(),
             scan_timer: 0.0,
             waypoint: None,
@@ -204,7 +216,7 @@ pub(crate) fn update(
         let rescan = brain.scan_timer <= 0.0;
         if rescan {
             brain.scan_timer = 0.25;
-            if let Ok(pose) = poses.get(body) {
+            if let Ok((pose, _)) = poses.get(body) {
                 brain.obstacles = geometry.nearby(
                     pose.translation,
                     document.chassis.height.max(0.3),
@@ -221,6 +233,7 @@ pub(crate) fn update(
                 objective,
                 obstacles: &brain.obstacles,
                 hazards: &hazards,
+                has_routes: routes.is_some(),
                 radius: 0.6,
             },
             crate::STEP as f32,
@@ -228,8 +241,9 @@ pub(crate) fn update(
         let forward = Vec2::from_array(me.forward).normalize_or_zero();
         let mut direction = Vec2::from_array(decision.direction).normalize_or_zero();
         let location = Vec2::from_array(me.position);
-        let self_position = positions.get(&robot.id).copied().unwrap_or(Vec3::ZERO);
-        let target = decision.target.and_then(|id| positions.get(&id).copied());
+        let (self_position, middle) = positions[&robot.id];
+        let opponent = decision.target.and_then(|id| positions.get(&id));
+        let target = opponent.map(|&(position, _)| position);
         let waiting = brain.stuck.update(
             decision.target.zip(target.map(|p| Vec2::new(p.x, p.z))),
             location,
@@ -242,7 +256,8 @@ pub(crate) fn update(
         if target.is_some_and(|target| (target.y - self_position.y).abs() > 0.65) {
             brain.height_target = decision.target;
         }
-        let needs_height_route = brain.height_target.is_some()
+        let needs_height_route = routes.is_none()
+            && brain.height_target.is_some()
             && target.is_some_and(|target| target.distance(self_position) > 2.5)
             && matches!(
                 decision.tactic,
@@ -259,7 +274,7 @@ pub(crate) fn update(
                     arena_poses.get(entity).ok().copied()
                 });
         }
-        if rescan {
+        if rescan && routes.is_none() {
             brain.waypoint = if matches!(
                 decision.tactic,
                 ai_tactics::Tactic::Attack | ai_tactics::Tactic::Flank
@@ -301,7 +316,21 @@ pub(crate) fn update(
         if !reverse_allowed && dot < -0.8 && turn.abs() < 0.25 {
             turn = if robot.id % 2 == 0 { 1.0 } else { -1.0 };
         }
-        let intent = ai_controls::Intent {
+        let routed = routes.and_then(|routes| {
+            let destination = decision
+                .destination
+                .map(|[x, z]| Vec3::new(x, opponent.map_or(middle, |&(_, y)| y), z));
+            let velocity = poses.get(body).ok()?.1.copied().unwrap_or_default();
+            brain.route.drive(
+                routes,
+                mode == arena_core::match_rules::Mode::TableTop,
+                self_position.with_y(middle),
+                destination,
+                forward,
+                velocity,
+            )
+        });
+        let mut intent = routed.unwrap_or(ai_controls::Intent {
             forward: if direction == Vec2::ZERO {
                 0.0
             } else if dot < -0.5 && reverse_allowed {
@@ -310,11 +339,14 @@ pub(crate) fn update(
                 0.0
             } else {
                 dot.max(0.25)
-            } * brain.combat_sign
-                * f32::from(!waiting),
-            turn: if waiting { 0.0 } else { turn },
+            },
+            turn,
             fire: false,
-        };
+        });
+        intent.forward *= brain.combat_sign;
+        if waiting {
+            intent = ai_controls::Intent::default();
+        }
         let resources = (rig.electrical.capacity <= 0.0 || rig.electrical.fraction() > 0.08)
             && (rig.pneumatic.capacity <= 0.0 || rig.pneumatic.fraction() > 0.08);
         let (fire, spin_up) = weapon_intent(
@@ -359,18 +391,12 @@ fn weapon_intent(
     (distance <= 2.5 && facing >= 0.35, distance <= 6.0)
 }
 
-/// Native bindings explicitly specify the combat-facing side for stock robots.
 /// For custom designs, infer front/back only from a clearly offset weapon; a
 /// central or sideways weapon leaves the editor's forward direction unchanged.
 fn combat_sign(
     robot: &arena_core::robot::RobotDefinition,
     catalog: &crate::editor::catalog::Catalog,
 ) -> f32 {
-    if let Ok(bindings) = std::fs::read_to_string(catalog.root.join("AI/Bindings.py"))
-        && let Some(sign) = native_combat_sign(&bindings, &robot.name)
-    {
-        return sign;
-    }
     let Ok(frozen) = catalog.freeze(robot) else {
         return 1.0;
     };
@@ -397,48 +423,59 @@ fn combat_sign(
     }
 }
 
-fn native_combat_sign(bindings: &str, robot_name: &str) -> Option<f32> {
-    for line in bindings
+fn binding<'a>(bindings: &'a str, robot_name: &str) -> Option<&'a str> {
+    bindings
         .lines()
         .map(str::trim)
         .filter(|line| line.starts_with("list.append("))
-    {
-        let Some((_, tail)) = line.split_once('"') else {
-            continue;
-        };
-        let Some((name, rest)) = tail.split_once('"') else {
-            continue;
-        };
-        if !name.eq_ignore_ascii_case(robot_name) {
-            continue;
-        }
-        if let Some((_, nose)) = rest.split_once("'nose'")
-            && let Some((_, value)) = nose.split_once(':')
-        {
-            let value = value
-                .split([',', '}'])
-                .next()
-                .unwrap_or("")
-                .trim()
-                .replace(' ', "");
-            if value == "math.pi" || value == "-math.pi" {
-                return Some(-1.0);
-            }
-            if value == "0" || value == "0.0" {
-                return Some(1.0);
-            }
-            // Side-facing or other angles cannot be represented by reversing
-            // throttle; retain ordinary drive orientation instead.
-            return Some(1.0);
-        }
-        return Some(1.0);
+        .find_map(|line| {
+            let (name, rest) = line.split_once('"')?.1.split_once('"')?;
+            name.eq_ignore_ascii_case(robot_name).then_some(rest)
+        })
+}
+
+fn setting<'a>(binding: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = binding.split_once(&format!("'{name}'"))?;
+    rest.split_once(':')?
+        .1
+        .split([',', '}'])
+        .next()
+        .map(str::trim)
+}
+
+fn native_combat_sign(bindings: &str, robot_name: &str) -> Option<f32> {
+    let nose = setting(binding(bindings, robot_name)?, "nose")
+        .unwrap_or_default()
+        .replace(' ', "");
+    // Side-facing angles cannot be represented by reversing throttle.
+    Some(if matches!(nose.as_str(), "math.pi" | "-math.pi") {
+        -1.
+    } else {
+        1.
+    })
+}
+
+fn native_handling(bindings: &str, robot_name: &str) -> Handling {
+    let binding = binding(bindings, robot_name).unwrap_or_default();
+    let number = |name, default| {
+        setting(binding, name)
+            .and_then(|value| value.parse().ok())
+            .filter(|value: &f32| value.is_finite() && *value > 0.0)
+            .unwrap_or(default)
+    };
+    let usual = Handling::default();
+    Handling {
+        radius: number("radius", usual.radius),
+        top_speed: number("topspeed", usual.top_speed),
+        throttle: number("throttle", usual.throttle * 100.0) / 100.0,
+        turn_speed: number("turnspeed", usual.turn_speed),
+        turn: number("turn", usual.turn * 100.0) / 100.0,
     }
-    None
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{StuckPolicy, native_combat_sign, weapon_intent};
+    use super::{Handling, StuckPolicy, native_combat_sign, native_handling, weapon_intent};
     use crate::battle::ai_tactics::Rect;
     use bevy::prelude::{Vec2, Vec3};
     #[test]
@@ -490,6 +527,30 @@ mod tests {
             weapon_intent(at, Some(Vec3::new(0., 0., -1.)), forward, &[wall], true),
             (false, false)
         );
+    }
+    #[test]
+    fn reads_route_settings_without_changing_the_combat_side() {
+        let bindings = r#"
+    # list.append( ("Bear", "Chopper", {'radius': 2}) )
+    list.append( ("BEAR", "Chopper", { 'radius':1.4, 'topspeed' : 9, 'throttle': 110, 'turnspeed':1.0, 'turn':20, 'nose': math.pi }) )
+    list.append( ("Scout", "Flipper", { 'topspeed':12.0, 'turnspeed':2.0 }) )
+"#;
+        assert_eq!(
+            native_handling(bindings, "Bear"),
+            Handling {
+                radius: 1.4,
+                top_speed: 9.,
+                throttle: 1.1,
+                turn_speed: 1.,
+                turn: 0.2,
+            }
+        );
+        assert_eq!(native_combat_sign(bindings, "Bear"), Some(-1.));
+        assert_eq!(
+            native_handling(bindings, "Scout").turn,
+            Handling::default().turn
+        );
+        assert_eq!(native_handling(bindings, "New robot"), Handling::default());
     }
     #[test]
     fn reads_original_combat_facing_without_running_python() {

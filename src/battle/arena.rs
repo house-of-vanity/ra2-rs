@@ -72,6 +72,7 @@ pub(crate) struct State {
     pub debris: Vec<(Entity, usize)>,
     /// Local collision triangles, keyed by their arena body for live transforms.
     pub ai_obstacles: ai_obstacles::Geometry,
+    pub routes: Option<arena_core::route::Routes>,
     pub king_owner: Option<usize>,
 }
 pub(crate) struct Loaded {
@@ -212,7 +213,10 @@ fn spawn_inner(
     let mut entities = BTreeMap::<String, Entity>::new();
     let mut bodies = BTreeMap::new();
     let mut collision_shapes = vec![];
-    let mut state = State::default();
+    let mut state = State {
+        routes: descriptor.routes[usize::from(enabled)].clone(),
+        ..default()
+    };
     // Visible trim can extend inside the coarse native physics shell. A private
     // ray-only BVH keeps the camera out of it without adding gameplay colliders.
     let mut vertices = vec![];
@@ -588,19 +592,20 @@ mod tests {
     use super::*;
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
 
-    /// Run with:
-    /// RA2_GAME_DIR='/path/to/Robot Arena 2' cargo test --bin ra2-rs \
-    ///   native_ai_obstacle_geometry -- --ignored --nocapture
+    fn game_dir() -> std::path::PathBuf {
+        std::env::var_os("RA2_GAME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2")
+            })
+    }
+
     #[test]
     #[ignore = "requires original arena assets in RA2_GAME_DIR"]
     fn native_ai_obstacle_geometry() {
         use std::time::Instant;
 
-        let root = std::env::var_os("RA2_GAME_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2")
-            });
+        let root = game_dir();
         let arenas = crate::content::arenas::load(&root)
             .unwrap_or_else(|e| panic!("Cannot load {}: {e}; set RA2_GAME_DIR", root.display()));
         let mut files = vec![];
@@ -748,7 +753,7 @@ mod tests {
     #[test]
     #[ignore = "requires installed original game"]
     fn all_native_arenas_support_four_robots_and_clean_up() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2");
+        let root = game_dir();
         let arenas = crate::content::arenas::load(&root).unwrap();
         let mut files = vec![];
         crate::content::scan(&root.join("Arenas"), &mut files).unwrap();
@@ -817,6 +822,7 @@ mod tests {
                     .unwrap()
                     .unwrap_or_else(|e| panic!("{} hazards={enabled}: {e}", descriptor.name));
                 assert_eq!(loaded.starts.len(), 4);
+                assert_eq!(loaded.state.routes, descriptor.routes[usize::from(enabled)]);
                 assert_eq!(
                     loaded.traps.len(),
                     if enabled { descriptor.hazards.len() } else { 0 }

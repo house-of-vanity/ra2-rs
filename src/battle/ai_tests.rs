@@ -9,6 +9,12 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::*;
 
+fn start_ai(app: &mut App) {
+    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
+    app.init_resource::<crate::multiplayer::Multiplayer>()
+        .add_systems(FixedUpdate, ai::update.before(drive::motors));
+}
+
 #[test]
 #[ignore = "requires original Scout and garage assets (RA2_GAME_DIR)"]
 fn scout_ai_drives_toward_opponent_headlessly() {
@@ -18,7 +24,52 @@ fn scout_ai_drives_toward_opponent_headlessly() {
 #[test]
 #[ignore = "requires original assets; known failure: Scout stalls on bridge approach"]
 fn scout_navigates_from_lower_floor_towards_bridge() {
-    let (mut app, _) = native_garage("AI/Team0/Bot0.bot");
+    let start = Vec3::new(0., -1.95, 6.5);
+    let goal = Vec3::new(0., -0.2, 0.);
+    let (mut app, body) = robot_on_bridge("AI/Team0/Bot0.bot", start, goal, Quat::IDENTITY);
+    let mut best = start.distance(goal);
+    let mut highest = start.y;
+    for _ in 0..(crate::STEP.recip() as usize * 120) {
+        app.update();
+        let position = app.world().get::<Transform>(body).unwrap().translation;
+        best = best.min(position.distance(goal));
+        highest = highest.max(position.y);
+    }
+    assert!(
+        best < 2.5 && highest > start.y + 0.5,
+        "Scout did not climb from lower bridge floor: closest={best:.2}, highest={highest:.2}"
+    );
+}
+
+#[test]
+#[ignore = "requires Roly Poly, REVENGE and Bridge of Doom (RA2_GAME_DIR)"]
+fn robots_cross_the_bridge_from_beside_the_pit() {
+    for (path, x) in [("AI/Team1/Bot0.bot", -9.), ("AI/Team12/Bot1.bot", 9.)] {
+        let start = Vec3::new(x, -0.4, 3.);
+        let goal = Vec3::new(-x, start.y, start.z);
+        let facing = Transform::default().looking_to(goal - start, Vec3::Y);
+        let (mut app, body) = robot_on_bridge(path, start, goal, facing.rotation);
+        let mut position = start;
+        for _ in 0..(crate::STEP.recip() as usize * 60) {
+            app.update();
+            position = app.world().get::<Transform>(body).unwrap().translation;
+            assert!(
+                position.y > start.y - 0.7,
+                "{path} fell from {start} to {position}"
+            );
+            if position.distance(goal) < 3. {
+                break;
+            }
+        }
+        assert!(
+            position.distance(goal) < 3.,
+            "{path} drove from {start} to {position}, expected {goal}"
+        );
+    }
+}
+
+fn robot_on_bridge(path: &str, start: Vec3, goal: Vec3, turn: Quat) -> (App, Entity) {
+    let (mut app, _) = native_garage(path);
     app.update();
     let root = std::path::PathBuf::from(std::env::var_os("RA2_GAME_DIR").unwrap());
     let descriptor = crate::content::arenas::load(&root)
@@ -66,25 +117,22 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
         .unwrap()
         .unwrap();
     let initial = app.world().get::<Transform>(bodies[0]).unwrap().translation;
-    let start = Vec3::new(0., -1.95, 6.5);
     for &body in &bodies {
-        app.world_mut()
-            .get_mut::<Transform>(body)
-            .unwrap()
-            .translation += start - initial;
+        let mut pose = app.world_mut().get_mut::<Transform>(body).unwrap();
+        pose.translation = start + turn * (pose.translation - initial);
+        pose.rotation = turn * pose.rotation;
         *app.world_mut().get_mut::<Velocity>(body).unwrap() = Velocity::zero();
     }
-    let goal = Vec3::new(0., -0.2, 0.);
     let target_body = app
         .world_mut()
         .spawn((RobotBody, Transform::from_translation(goal)))
         .id();
-    let mut scout = std::mem::replace(
+    let mut robot = std::mem::replace(
         &mut app.world_mut().resource_mut::<Garage>().instance,
         RobotInstance::new(0, context, GarageConfig::default()),
     );
-    scout.id = 2;
-    scout.running = true;
+    robot.id = 2;
+    robot.running = true;
     let mut target = RobotInstance::new(1, context, GarageConfig::default());
     target.running = true;
     target.bodies.push(target_body);
@@ -92,25 +140,13 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
     app.insert_resource(Session {
         context,
         phase: Phase::Playing,
-        robots: vec![target, scout],
+        robots: vec![target, robot],
         arena_state: loaded.state,
         environment: loaded.entities,
         ..default()
     });
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
-    let mut best = start.distance(goal);
-    let mut highest = start.y;
-    for _ in 0..(crate::STEP.recip() as usize * 120) {
-        app.update();
-        let position = app.world().get::<Transform>(bodies[0]).unwrap().translation;
-        best = best.min(position.distance(goal));
-        highest = highest.max(position.y);
-    }
-    assert!(
-        best < 2.5 && highest > start.y + 0.5,
-        "Scout did not climb from lower bridge floor: closest={best:.2}, highest={highest:.2}"
-    );
+    start_ai(&mut app);
+    (app, bodies[0])
 }
 
 fn check_approach(path: &str, direction: &str, offset: Vec2) {
@@ -150,8 +186,7 @@ fn check_approach(path: &str, direction: &str, offset: Vec2) {
         robots: vec![opponent, scout],
         ..default()
     });
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    start_ai(&mut app);
 
     let initial_distance = start.translation.distance(target_position);
     let mut closest = initial_distance;
@@ -295,9 +330,8 @@ fn native_ai_robots_approach_and_contact_each_other() {
     let mut movement = [0.0_f32; 2];
     let mut contact_ticks = 0;
     let mut attributed_damage = [false; 2];
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
     app.world_mut().resource_mut::<Session>().phase = Phase::Playing;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    start_ai(&mut app);
     for _ in 0..(crate::STEP.recip() as usize * 10) {
         app.update();
         let current = positions(app.world());

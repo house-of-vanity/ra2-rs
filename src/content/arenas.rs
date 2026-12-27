@@ -1,5 +1,9 @@
 //! Read-only declarations from original arena scripts. No Python runtime/eval.
-use arena_core::{Vec3, match_rules::Mode};
+use arena_core::{
+    Vec2, Vec3,
+    match_rules::Mode,
+    route::{Detour, Edge, Pov, Routes},
+};
 use std::{collections::BTreeMap, path::Path};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum HazardKind {
@@ -51,6 +55,8 @@ pub(crate) struct Arena {
     pub king_zone: Option<String>,
     pub presentation: super::introduction::Introduction,
     pub ambience: Vec<String>,
+    /// Scripted navigation with hazards off and on, respectively.
+    pub routes: [Option<Routes>; 2],
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Call {
@@ -472,7 +478,95 @@ fn parse(key: &str, source: &str) -> Result<Arena, String> {
         king_zone,
         presentation: super::introduction::Introduction::parse(source)?,
         ambience,
+        routes: routes(source).unwrap_or_else(|error| {
+            bevy::log::warn!("{key}: {error}. Using arena geometry for AI navigation");
+            [None, None]
+        }),
     })
+}
+
+fn route_point(text: &str) -> Result<Vec2, String> {
+    let fields = arguments(text.trim_matches(['(', ')']));
+    let [x, z] = fields.as_slice() else {
+        return Err(format!("Invalid route point {text}"));
+    };
+    Ok(Vec2::new(number(x)?, number(z)?))
+}
+
+/// `HazardsOn` puts some lines and links inside `if on:` and some outside it.
+fn routes(source: &str) -> Result<[Option<Routes>; 2], String> {
+    let detour = match source.contains("def GetPath(") {
+        true if source.contains("def OnBridge(") => Detour::Bridge,
+        true if source.contains("def InHazard(") => Detour::HillTop,
+        true => return Err("Unsupported GetPath".into()),
+        false => Detour::None,
+    };
+    let edge = match source.contains("def DistanceToEdge(") {
+        true if source.contains("return (10 - distance,") => Some(Edge::Round(10.)),
+        true if source.contains("dist = 10.5 - location[0]") => Some(Edge::Square(10.5)),
+        true => return Err("Unsupported DistanceToEdge".into()),
+        false => None,
+    };
+    let mut maps = std::array::from_fn(|_| Routes {
+        detour,
+        edge,
+        ..Routes::default()
+    });
+    let mut inside = false;
+    let mut branch = None;
+    for line in source.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim_end();
+        let text = line.trim_start();
+        if text.starts_with("def ") {
+            inside = text.starts_with("def HazardsOn(");
+            branch = None;
+        }
+        if !inside || text.is_empty() {
+            continue;
+        }
+        let depth = line.len() - text.len();
+        match (text, branch) {
+            ("if on:", _) => branch = Some((depth, true)),
+            ("else:", Some((at, _))) if at == depth => branch = Some((depth, false)),
+            (_, Some((at, _))) if depth <= at => branch = None,
+            _ => (),
+        }
+        let selected = match branch {
+            Some((_, true)) => &mut maps[1..],
+            Some((_, false)) => &mut maps[..1],
+            None => &mut maps[..],
+        };
+        for call in calls(text, "self.AddCollisionLine") {
+            let [a, b] = call.args.as_slice() else {
+                return Err(format!("Invalid collision line {text}"));
+            };
+            let segment = [route_point(a)?, route_point(b)?];
+            for map in &mut *selected {
+                map.lines.push(segment);
+            }
+        }
+        for call in calls(text, "self.AddPOV") {
+            let [id, point, links] = call.args.as_slice() else {
+                return Err(format!("Invalid waypoint {text}"));
+            };
+            let index = |s: &str| {
+                s.parse::<u32>()
+                    .map_err(|_| format!("Invalid waypoint index {s}"))
+            };
+            let id = index(id)?;
+            let pov = Pov {
+                at: route_point(point)?,
+                links: arguments(links.trim_matches(['(', ')']))
+                    .iter()
+                    .map(|s| index(s))
+                    .collect::<Result<_, _>>()?,
+            };
+            for map in &mut *selected {
+                map.povs.insert(id, pov.clone());
+            }
+        }
+    }
+    Ok(maps.map(|map| (map != Routes::default()).then_some(map)))
 }
 #[cfg(test)]
 mod tests {
@@ -485,9 +579,83 @@ mod tests {
         );
     }
     #[test]
+    fn routes_follow_the_hazard_switch() {
+        let source = "
+    def HazardsOn(self, on):
+        if on:
+            # self.AddCollisionLine((9, 9), (9, 9))
+            self.AddCollisionLine((-1.6, .5), (1, 2))
+            self.AddPOV(0, (0, 10), (1, 3))
+        else:
+            self.AddCollisionLine((5, 5), (6, 6))
+
+        self.AddCollisionLine((-3, 4), (3, 4))
+        self.AddPOV(7, (-.5, -13), (4,))
+    def Tick(self):
+        self.AddCollisionLine((8, 8), (8, 8))
+";
+        let line = |a: [f32; 2], b: [f32; 2]| [Vec2::from(a), Vec2::from(b)];
+        let wall = line([-3., 4.], [3., 4.]);
+        let [off, on] = routes(source).unwrap().map(Option::unwrap);
+        assert_eq!(off.lines, [line([5., 5.], [6., 6.]), wall]);
+        assert_eq!(on.lines, [line([-1.6, 0.5], [1., 2.]), wall]);
+        assert_eq!(off.povs.keys().copied().collect::<Vec<_>>(), [7]);
+        assert_eq!(on.povs[&0].links, [1, 3]);
+        assert_eq!(on.povs[&7].at, Vec2::new(-0.5, -13.));
+        assert_eq!(on.povs[&7].links, [4]);
+        assert_eq!(routes("").unwrap(), [None, None]);
+    }
+
+    fn game_dir() -> std::path::PathBuf {
+        std::env::var_os("RA2_GAME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2"))
+    }
+
+    #[test]
+    #[ignore = "requires installed original game"]
+    fn every_native_arena_has_walls_and_routes_for_the_computer() {
+        let arenas = load(&game_dir()).unwrap();
+        assert_eq!(arenas.len(), 12);
+        for arena in arenas {
+            let [off, on] = arena
+                .routes
+                .map(|map| map.unwrap_or_else(|| panic!("{}", arena.key)));
+            assert!(off.lines.len() >= 4 && on.lines.len() >= 4, "{}", arena.key);
+            assert!(!on.povs.is_empty(), "{}", arena.key);
+            for map in [&off, &on] {
+                for pov in map.povs.values() {
+                    assert!(
+                        pov.links.iter().all(|id| map.povs.contains_key(id)),
+                        "{}",
+                        arena.key
+                    );
+                }
+            }
+            let detour = match arena.key.as_str() {
+                "bridge" => Detour::Bridge,
+                "hilltop" => Detour::HillTop,
+                _ => Detour::None,
+            };
+            assert_eq!([off.detour, on.detour], [detour; 2], "{}", arena.key);
+            let edge = match arena.key.as_str() {
+                "flextop" => Some(Edge::Round(10.)),
+                "clawtop" => Some(Edge::Square(10.5)),
+                _ => None,
+            };
+            assert_eq!([off.edge, on.edge], [edge; 2], "{}", arena.key);
+            if arena.key == "electric" {
+                let (a, b) = (Vec3::new(-10., 0., 0.), Vec3::new(10., 0., 0.));
+                assert_eq!(off.next(a, b, 1.), Some(Vec2::new(10., 0.)));
+                assert!(on.next(a, b, 1.).is_some_and(|p| p.y.abs() >= 8.));
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires installed original game"]
     fn native_arena_catalog_has_all_modes_and_hazard_bindings() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../RobotArena2");
+        let root = game_dir();
         let arenas = load(&root).unwrap();
         assert_eq!(arenas.len(), 12);
         for mode in Mode::ALL {
