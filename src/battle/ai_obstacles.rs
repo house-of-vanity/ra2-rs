@@ -196,7 +196,11 @@ impl Geometry {
         let node = *path.get(3.min(path.len() - 1))? / LAYERS;
         Some(origin + Vec2::new((node % width) as f32, (node / width) as f32) * CELL)
     }
-    pub(super) fn add_mesh(
+    pub(crate) fn meshes(&self) -> &[(Entity, Vec<[Vec3; 3]>)] {
+        &self.meshes
+    }
+
+    pub(crate) fn add_mesh(
         &mut self,
         entity: Entity,
         vertices: &[Vec3],
@@ -279,7 +283,7 @@ impl Geometry {
     }
 }
 
-fn clip_height(poly: &[Vec3], y: f32, above: bool) -> Vec<Vec3> {
+pub(crate) fn clip_height(poly: &[Vec3], y: f32, above: bool) -> Vec<Vec3> {
     if poly.is_empty() {
         return Vec::new();
     }

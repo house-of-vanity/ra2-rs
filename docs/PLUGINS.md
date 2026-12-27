@@ -4,7 +4,11 @@ Open **Options > Plugins**, select a row and press **OK**. Changes take effect w
 
 **Enhanced Menus** (`enhanced-menus`) groups menu shortcuts under one switch. Its first shortcut, Quick Import, lets you press Import Bot in Team HQ without selecting a robot slot. It picks the first empty slot. If the team is full, select the robot to replace. With the plugin off, select a slot before importing, as in the original game.
 
-For one run, use `--plugins enhanced-menus`. You can repeat the flag or separate IDs with commas. These choices stay on until exit and do not change saved choices. The game keeps unrecognized IDs in preferences but ignores them. Older versions may reject settings that include the `plugins` field. Turn off all saved plugins before going back.
+**Smart Driving** (`smart-driving`) changes how computer robots drive on Bridge of Doom. They use the arena floor to find the bridge or a ramp out of the pit, brake near drops, and steer around flames. Robots with low front arms can back up ramps to keep the arm from catching. Stuck robots rock back and forth. In multiplayer, the host's setting applies to computer slots. The plugin leaves player controls, overturned robots, and other arenas alone.
+
+For one run, use `--plugins enhanced-menus` or `--plugins smart-driving`. You can repeat the flag or separate IDs with commas. These choices stay on until exit and do not change saved choices. The game keeps unrecognized IDs in preferences but ignores them. Older versions may reject settings that include the `plugins` field. Turn off all saved plugins before going back.
+
+To test Smart Driving with the original robots and arena, set `RA2_GAME_DIR` to the game installation and run `cargo test --locked --lib smart_driving -- --include-ignored`.
 
 ## Add a plugin
 

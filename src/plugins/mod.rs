@@ -1,4 +1,5 @@
 mod enhanced_menus;
+mod smart_driving;
 use crate::{
     Options,
     frontend::options::{PluginItem, PluginList},
@@ -13,14 +14,24 @@ struct Registered {
     item: PluginItem,
     add: fn(&mut App),
 }
-const REGISTRY: &[Registered] = &[Registered {
-    item: PluginItem {
-        id: enhanced_menus::ID,
-        name: "Enhanced Menus",
-        description: "Import Bot fills an empty slot without selecting it",
+const REGISTRY: &[Registered] = &[
+    Registered {
+        item: PluginItem {
+            id: enhanced_menus::ID,
+            name: "Enhanced Menus",
+            description: "Import Bot fills an empty slot without selecting it",
+        },
+        add: enhanced_menus::add,
     },
-    add: enhanced_menus::add,
-}];
+    Registered {
+        item: PluginItem {
+            id: smart_driving::ID,
+            name: "Smart Driving",
+            description: "Computer robots avoid the pit on Bridge of Doom",
+        },
+        add: smart_driving::add,
+    },
+];
 
 fn is_on(id: &str, settings: &EngineSettings, options: &Options) -> bool {
     settings.plugins.contains(id) || options.plugins.contains(id)

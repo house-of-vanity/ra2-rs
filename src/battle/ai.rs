@@ -7,7 +7,28 @@ use crate::{
 use bevy::prelude::*;
 use std::collections::BTreeMap;
 
-pub(super) struct Brain {
+pub(crate) struct Course {
+    pub robot: u32,
+    pub forward: Vec2,
+    pub steers: bool,
+    pub tactic: ai_tactics::Tactic,
+    pub target: Option<u32>,
+    pub direction: Vec2,
+    pub waiting: bool,
+    pub throttle: f32,
+    pub turn: f32,
+    pub fire: bool,
+    pub spin_up: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Drivers {
+    pub courses: Vec<Course>,
+    brains: BTreeMap<u32, Brain>,
+    facing_cache: BTreeMap<Entity, f32>,
+}
+
+struct Brain {
     body: Entity,
     tactics: ai_tactics::Tactics,
     controls: ai_controls::AiControls,
@@ -70,16 +91,21 @@ impl StuckPolicy {
     }
 }
 
-pub(crate) fn update(
+pub(crate) fn plan(
     mut session: ResMut<Session>,
     nav: Res<Navigation>,
     net: Res<crate::multiplayer::Multiplayer>,
     catalog: Res<crate::editor::catalog::Catalog>,
     poses: Query<&Transform, With<RobotBody>>,
     arena_poses: Query<&Transform, Without<RobotBody>>,
-    mut brains: Local<BTreeMap<u32, Brain>>,
-    mut facing_cache: Local<BTreeMap<Entity, f32>>,
 ) {
+    let session = &mut *session;
+    let Drivers {
+        courses,
+        brains,
+        facing_cache,
+    } = &mut session.drivers;
+    courses.clear();
     if (session.network && (!session.authority || session.net_waiting || session.net_paused))
         || nav.page != Page::Match
         || session.phase != Phase::Playing
@@ -162,10 +188,9 @@ pub(crate) fn update(
             })
         })
         .collect();
-    let session = &mut *session;
     let geometry = &session.arena_state.ai_obstacles;
     let session_network = session.network;
-    for robot in &mut session.robots {
+    for robot in &session.robots {
         if (if session_network {
             !net.computer_slot(robot.id as usize - 1)
         } else {
@@ -301,19 +326,12 @@ pub(crate) fn update(
         if !reverse_allowed && dot < -0.8 && turn.abs() < 0.25 {
             turn = if robot.id % 2 == 0 { 1.0 } else { -1.0 };
         }
-        let intent = ai_controls::Intent {
-            forward: if direction == Vec2::ZERO {
-                0.0
-            } else if dot < -0.5 && reverse_allowed {
-                -0.5
-            } else if dot < -0.5 {
-                0.0
-            } else {
-                dot.max(0.25)
-            } * brain.combat_sign
-                * f32::from(!waiting),
-            turn: if waiting { 0.0 } else { turn },
-            fire: false,
+        let throttle = if waiting || direction == Vec2::ZERO {
+            0.0
+        } else if dot < -0.5 {
+            if reverse_allowed { -0.5 } else { 0.0 }
+        } else {
+            dot.max(0.25)
         };
         let resources = (rig.electrical.capacity <= 0.0 || rig.electrical.fraction() > 0.08)
             && (rig.pneumatic.capacity <= 0.0 || rig.pneumatic.fraction() > 0.08);
@@ -324,9 +342,40 @@ pub(crate) fn update(
             &brain.obstacles,
             resources && !waiting && decision.tactic != ai_tactics::Tactic::Recover,
         );
-        let samples = brain
-            .controls
-            .samples_with_spin(ai_controls::Intent { fire, ..intent }, spin_up);
+        courses.push(Course {
+            robot: robot.id,
+            forward,
+            steers: brain.controls.steers(),
+            tactic: decision.tactic,
+            target: decision.target,
+            direction,
+            waiting,
+            throttle,
+            turn: if waiting { 0.0 } else { turn },
+            fire,
+            spin_up,
+        });
+    }
+}
+
+pub(crate) fn act(mut session: ResMut<Session>) {
+    let session = &mut *session;
+    for course in &session.drivers.courses {
+        let Some(robot) = session.robots.iter_mut().find(|r| r.id == course.robot) else {
+            continue;
+        };
+        let Some(document) = &robot.document else {
+            continue;
+        };
+        let Some(brain) = session.drivers.brains.get_mut(&robot.id) else {
+            continue;
+        };
+        let intent = ai_controls::Intent {
+            forward: course.throttle * brain.combat_sign,
+            turn: course.turn,
+            fire: course.fire,
+        };
+        let samples = brain.controls.samples_with_spin(intent, course.spin_up);
         let mut commands = robot.controls.evaluate(document, &samples);
         for (command, old) in commands.iter_mut().zip(&robot.commands) {
             command.fire |= old.fire;
