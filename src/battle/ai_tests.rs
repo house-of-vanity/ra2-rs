@@ -422,3 +422,64 @@ fn native_robot_on_its_back_fires_once_a_second() {
         "{shots:?}"
     );
 }
+
+/// The opponent stands still beside it, out of its reach.
+#[test]
+#[ignore = "requires original Scout and garage assets (RA2_GAME_DIR)"]
+fn native_robot_aims_before_it_fires() {
+    let (mut app, _) = native_garage("AI/Team0/Bot0.bot");
+    app.init_resource::<crate::multiplayer::Multiplayer>();
+    for _ in 0..240 {
+        app.update();
+    }
+    let context = app.world().resource::<Garage>().context;
+    let mut scout = std::mem::replace(
+        &mut app.world_mut().resource_mut::<Garage>().instance,
+        RobotInstance::new(0, context, GarageConfig::default()),
+    );
+    scout.id = 2;
+    scout.running = true;
+    let body = scout.bodies[0];
+    let root = *app.world().get::<Transform>(body).unwrap();
+    let beside = root.translation + root.rotation * Vec3::X * 2.4;
+    let target = app
+        .world_mut()
+        .spawn((
+            RobotBody,
+            Collider::ball(0.4),
+            Transform::from_translation(beside),
+        ))
+        .id();
+    let mut opponent = RobotInstance::new(1, context, GarageConfig::default());
+    opponent.running = true;
+    opponent.bodies.push(target);
+    opponent.damage.bodies.push(BodyParts::default());
+    app.insert_resource(Session {
+        context,
+        phase: Phase::Playing,
+        robots: vec![opponent, scout],
+        ..default()
+    });
+    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
+    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    let mut strokes = 0;
+    let mut stroke = 0.;
+    for _ in 0..600 {
+        app.update();
+        let left = app.world().resource::<Session>().robots[1].states.iter();
+        let left = left.map(|s| s.burst_time).fold(0., f32::max);
+        if left > stroke {
+            strokes += 1;
+            let pose = app.world().get::<Transform>(body).unwrap();
+            let to = (beside - pose.translation).xz();
+            let off = pose.forward().xz().angle_to(to).to_degrees();
+            // Further off, the zone cannot touch it.
+            assert!(off.abs() < 35., "stroke {strokes} is {off} degrees off");
+        }
+        stroke = left;
+    }
+    assert!(
+        strokes >= 2,
+        "only {strokes} strokes at an opponent in reach"
+    );
+}

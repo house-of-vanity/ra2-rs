@@ -1,10 +1,16 @@
 //! Computer players use the same controller and actuator path as human players.
-use super::{Phase, Session, ai_controls, ai_righting::Righting, ai_tactics};
+use super::{
+    Phase, Session, ai_controls,
+    ai_engage::{Approach, Engage},
+    ai_righting::Righting,
+    ai_tactics,
+};
 use crate::{
     frontend::{Navigation, Page},
     gameplay::RobotBody,
 };
 use bevy::prelude::*;
+use bevy_rapier3d::prelude::{Collider, Velocity};
 use std::collections::BTreeMap;
 
 pub(super) struct Brain {
@@ -20,6 +26,7 @@ pub(super) struct Brain {
     height_target: Option<u32>,
     stuck: StuckPolicy,
     righting: Righting,
+    engage: Option<Engage>,
 }
 
 #[derive(Default)]
@@ -77,6 +84,8 @@ pub(crate) fn update(
     net: Res<crate::multiplayer::Multiplayer>,
     catalog: Res<crate::editor::catalog::Catalog>,
     poses: Query<&Transform, With<RobotBody>>,
+    solids: Query<(&Transform, &Collider), With<RobotBody>>,
+    velocities: Query<&Velocity, With<RobotBody>>,
     arena_poses: Query<&Transform, Without<RobotBody>>,
     mut brains: Local<BTreeMap<u32, Brain>>,
     mut facing_cache: Local<BTreeMap<Entity, f32>>,
@@ -163,6 +172,15 @@ pub(crate) fn update(
             })
         })
         .collect();
+    let look = brains
+        .values()
+        .any(|brain| brain.engage.as_ref().is_some_and(Engage::ticks));
+    let running: Vec<_> = session
+        .robots
+        .iter()
+        .filter(|robot| look && robot.running && !robot.bodies.is_empty())
+        .map(|robot| (robot.id, robot.bodies.clone()))
+        .collect();
     let session = &mut *session;
     let geometry = &session.arena_state.ai_obstacles;
     let session_network = session.network;
@@ -188,22 +206,35 @@ pub(crate) fn update(
         {
             brains.remove(&robot.id);
         }
-        let brain = brains.entry(robot.id).or_insert_with(|| Brain {
-            body,
-            tactics: ai_tactics::Tactics::new(robot.id as u64),
-            controls: ai_controls::AiControls::new(ai_controls::WiringAnalysis::new(document, rig)),
-            combat_sign: combat_sign(document, &catalog),
-            obstacles: Vec::new(),
-            scan_timer: 0.0,
-            waypoint: None,
-            height_waypoint: None,
-            height_timer: 0.0,
-            height_target: None,
-            stuck: StuckPolicy::default(),
-            righting: Righting::new(
-                &std::fs::read_to_string(catalog.root.join("AI/Bindings.py")).unwrap_or_default(),
-                &document.name,
-            ),
+        let brain = brains.entry(robot.id).or_insert_with(|| {
+            let bindings =
+                std::fs::read_to_string(catalog.root.join("AI/Bindings.py")).unwrap_or_default();
+            Brain {
+                body,
+                tactics: ai_tactics::Tactics::new(robot.id as u64),
+                controls: ai_controls::AiControls::new(ai_controls::WiringAnalysis::new(
+                    document, rig,
+                )),
+                combat_sign: combat_sign(document, &catalog),
+                obstacles: Vec::new(),
+                scan_timer: 0.0,
+                waypoint: None,
+                height_waypoint: None,
+                height_timer: 0.0,
+                height_target: None,
+                stuck: StuckPolicy::default(),
+                righting: Righting::new(&bindings, &document.name),
+                engage: Engage::new(&bindings, document, rig, &catalog).filter(|engage| {
+                    use arena_core::match_rules::Mode::{KingOfHill, TableTop};
+                    match mode {
+                        // The scripts don't engage there. They `Reign`, which is still missing.
+                        KingOfHill => false,
+                        // `AvoidEdges` is missing too, and a car needs room to turn away.
+                        TableTop => !engage.is_car(),
+                        _ => true,
+                    }
+                }),
+            }
         });
         brain.scan_timer -= crate::STEP as f32;
         let rescan = brain.scan_timer <= 0.0;
@@ -218,6 +249,14 @@ pub(crate) fn update(
                 );
             }
         }
+        let health = &robot.damage.health;
+        let fired = brain.engage.as_mut().map_or(vec![], |engage| {
+            engage.update(health, &robot.bodies, &running, &solids)
+        });
+        let engages = brain.engage.as_ref().is_some_and(|e| e.armed(health));
+        // It may stand still to aim, but not until it is counted out.
+        let counting = session.immobility_countdown[robot.id as usize - 1] > 0;
+        let aims = !counting && brain.engage.as_ref().is_some_and(|e| e.aiming);
         let decision = brain.tactics.decide(
             &ai_tactics::World {
                 me,
@@ -227,6 +266,8 @@ pub(crate) fn update(
                 obstacles: &brain.obstacles,
                 hazards: &hazards,
                 radius: 0.6,
+                engages,
+                aims,
             },
             crate::STEP as f32,
         );
@@ -271,7 +312,9 @@ pub(crate) fn update(
             ) && !brain.obstacles.is_empty()
                 && direction != Vec2::ZERO
             {
-                let destination = location + direction * 5.0;
+                let goal = target.filter(|_| engages);
+                let goal = goal.map_or(5.0, |enemy| enemy.xz().distance(location).min(5.0));
+                let destination = location + direction * goal;
                 super::ai_obstacles::waypoint(location, destination, &brain.obstacles, 0.6)
                     .filter(|p| p.distance(destination) > 0.1)
             } else {
@@ -292,11 +335,42 @@ pub(crate) fn update(
                 brain.waypoint = None;
             }
         }
-        if let Some(waypoint) = brain.height_waypoint
-            && super::ai_obstacles::line_clear(location, waypoint, &brain.obstacles)
-        {
+        let height_waypoint = brain.height_waypoint.filter(|waypoint| {
+            super::ai_obstacles::line_clear(location, *waypoint, &brain.obstacles)
+        });
+        if let Some(waypoint) = height_waypoint {
             direction = (waypoint - location).normalize_or_zero();
         }
+        let approach = decision.target.zip(target).and_then(|(enemy, position)| {
+            let detour = match decision.tactic {
+                ai_tactics::Tactic::Attack => false,
+                ai_tactics::Tactic::Avoid => true,
+                _ => return None,
+            };
+            let to = |point: Vec2| {
+                let way = point - location;
+                (forward.angle_to(way), way.length())
+            };
+            let velocity = velocities.get(body).ok()?;
+            let nose = poses.get(body).ok()?.rotation * Vec3::NEG_Z * brain.combat_sign;
+            let aim = to(position.xz());
+            Some(Approach {
+                enemy,
+                aim,
+                way: match height_waypoint.or(brain.waypoint) {
+                    Some(point) => to(point),
+                    None if detour => (forward.angle_to(direction), aim.1),
+                    None => aim,
+                },
+                detour,
+                speed: velocity.linear.dot(nose),
+                turning: -velocity.angular.y,
+            })
+        });
+        let engaged = brain
+            .engage
+            .as_mut()
+            .and_then(|e| e.drive(approach.filter(|_| engages && !waiting)));
         let dot = forward.dot(direction).clamp(-1.0, 1.0);
         let mut turn = (forward.y * direction.x - forward.x * direction.y).clamp(-1.0, 1.0);
         let reverse_allowed = matches!(
@@ -328,23 +402,35 @@ pub(crate) fn update(
             // The scripts press the trigger whether or not the weapon has reloaded.
             brain.controls.skip_reload();
         }
-        let intent = righting.unwrap_or(intent);
+        let engaged = engaged.filter(|_| righting.is_none());
+        let intent = match (righting, engaged) {
+            (Some(intent), _) => intent,
+            (None, Some(_)) => ai_controls::Intent::default(),
+            (None, None) => intent,
+        };
         let resources = (rig.electrical.capacity <= 0.0 || rig.electrical.fraction() > 0.08)
             && (rig.pneumatic.capacity <= 0.0 || rig.pneumatic.fraction() > 0.08);
-        let (fire, spin_up) = weapon_intent(
-            self_position,
-            target,
-            forward,
-            &brain.obstacles,
-            resources && !waiting && decision.tactic != ai_tactics::Tactic::Recover,
-        );
-        let samples = brain.controls.samples_with_spin(
+        let (fire, spin_up) = if brain.engage.is_some() {
+            (false, false)
+        } else {
+            weapon_intent(
+                self_position,
+                target,
+                forward,
+                &brain.obstacles,
+                resources && !waiting && decision.tactic != ai_tactics::Tactic::Recover,
+            )
+        };
+        let mut samples = brain.controls.samples_with_spin(
             ai_controls::Intent {
                 fire: fire || intent.fire,
                 ..intent
             },
             spin_up,
         );
+        if let Some(engage) = &brain.engage {
+            engage.press(&mut samples, &fired, engaged);
+        }
         let mut commands = robot.controls.evaluate(document, &samples);
         for (command, old) in commands.iter_mut().zip(&robot.commands) {
             command.fire |= old.fire;

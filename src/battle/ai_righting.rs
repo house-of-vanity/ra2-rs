@@ -2,9 +2,9 @@
 use super::ai_controls::Intent;
 
 /// Physics steps in one tick of the original's scripts, an eighth of a second (4010a8).
-const TICK: u32 = (0.125 / crate::STEP) as u32;
+pub(super) const TICK: u32 = (0.125 / crate::STEP) as u32;
 /// The scripts choose what to do once in 8 ticks. They stop the motors for the first of them.
-const THINK: u32 = 8 * TICK;
+pub(super) const THINK: u32 = 8 * TICK;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Handler {
@@ -75,18 +75,11 @@ impl Righting {
 
 /// `None` for a robot that can drive upside down, and for one that no script knows.
 fn handler(bindings: &str, robot: &str) -> Option<Handler> {
-    let line = bindings
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("list.append("))
-        .find(|line| {
-            let name = line.split('"').nth(1);
-            name.is_some_and(|name| name.eq_ignore_ascii_case(robot))
-        })?;
-    if line.replace(' ', "").contains("'invertible':True") {
+    let (class, arguments) = super::ai_engage::binding(bindings, robot)?;
+    if arguments.replace(' ', "").contains("'invertible':True") {
         return None;
     }
-    Some(match line.split('"').nth(3)? {
+    Some(match class {
         "Flipper" | "Chopper" | "Poker" => Handler::Fire,
         _ => Handler::Drive,
     })
@@ -103,7 +96,7 @@ mod tests {
 
     #[test]
     fn a_weapon_fires_once_a_second_until_the_robot_is_upright() {
-        let mut scout = Righting::new(BINDINGS, "scout");
+        let mut scout = Righting::new(BINDINGS, "Scout");
         // Going over is noticed at the next thought, up to a second later.
         assert!(scout.update(false).is_none());
         let noticed = (1..).find(|_| scout.update(true).is_some());
