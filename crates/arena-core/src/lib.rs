@@ -5,6 +5,7 @@ pub mod damage;
 pub mod editor;
 pub mod mechanism;
 pub mod robot;
+pub mod route;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
