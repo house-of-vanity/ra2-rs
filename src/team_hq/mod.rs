@@ -1,5 +1,9 @@
 //! Original team-selection/HQ layouts bound to native Teams.txt and team BOT slots.
 mod data;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod pack;
 use crate::{
     Options,
     editor::{self, Editor},
@@ -161,6 +165,40 @@ impl Headquarters {
                 Err(rollback) => format!("{error}; could not restore robot slot: {rollback}"),
             });
         }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    fn pick_robot(
+        &mut self,
+        assets: &mut LegacyAssets,
+        catalog: &mut editor::catalog::Catalog,
+    ) -> Result<(), String> {
+        let Some(path) = macos::pick()? else {
+            return Ok(());
+        };
+        let installed = pack::install_file(&path, &self.root)?;
+        if installed.parts > 0 {
+            match editor::catalog::Catalog::load(&self.root, assets) {
+                Ok(fresh) => *catalog = fresh,
+                Err(error) => warn!("Workshop catalog: {error}"),
+            }
+        }
+        self.finish_import(installed)
+    }
+    #[cfg(any(target_os = "macos", test))]
+    fn finish_import(&mut self, installed: pack::Installed) -> Result<(), String> {
+        let summary = installed.summary();
+        let message = if let [robot] = installed.robots.as_slice()
+            && self.slot_selected
+        {
+            let bytes = std::fs::read(self.design(robot)?).map_err(|e| e.to_string())?;
+            self.import_robot(&bytes)
+                .map_err(|e| format!("{summary} It could not go into the slot: {e}"))?;
+            format!("{summary} It's now in robot slot {}.", self.slot + 1)
+        } else {
+            format!("{summary} Choose Import Bot to put one in a robot slot.")
+        };
+        self.dialog = Some(Dialog::Message(message));
         Ok(())
     }
     fn team(&self) -> Result<usize, String> {
@@ -417,12 +455,22 @@ fn input(
     mut draft: ResMut<Draft>,
     settings: Res<EngineSettings>,
     mut sounds: ResMut<crate::ui_sound::Sounds>,
+    #[cfg(target_os = "macos")] _: bevy::ecs::system::NonSendMarker,
+    #[cfg(target_os = "macos")] mut assets: ResMut<LegacyAssets>,
+    #[cfg(target_os = "macos")] mut catalog: ResMut<editor::catalog::Catalog>,
 ) {
     if !matches!(nav.page, Page::TeamSelect | Page::TeamHQ) {
         return;
     }
     for event in std::mem::take(&mut events.0) {
         let result = match event {
+            #[cfg(target_os = "macos")]
+            UiEvent::Activate { name, .. }
+                if name == "files button" && matches!(hq.dialog, Some(Dialog::Import)) =>
+            {
+                sounds.play("Sounds/button_click.wav");
+                hq.pick_robot(&mut assets, &mut catalog)
+            }
             UiEvent::Activate {
                 name,
                 owner,
@@ -674,6 +722,17 @@ fn sync(
             _ => "common/messagebox.gib",
         };
         if let Ok(mut w) = assets.widget(file) {
+            #[cfg(target_os = "macos")]
+            if matches!(dialog, Dialog::Import)
+                && let Ok(mut button) = legacy_ui::controls::Controls(&assets).button(
+                    "files button",
+                    "From Files",
+                    [10., 232., 110., 24.],
+                )
+            {
+                legacy_ui::controls::set(&mut button, "ChildOrder", 100);
+                Arc::make_mut(&mut w).children.push(button);
+            }
             if matches!(dialog, Dialog::Team(_)) {
                 // Teams.txt stores each motto on one physical line. Keep visual wrapping.
                 legacy_ui::widgets::patch(
@@ -1086,6 +1145,34 @@ mod tests {
                 "robot:0", "robot:3", "robot:1", "robot:4", "robot:2", "robot:5"
             ]
         );
+        let mut hq = app.world_mut().resource_mut::<Headquarters>();
+        hq.dialog = Some(Dialog::Import);
+        hq.revision += 1;
+        app.update();
+        let frame = legacy_ui::layout::compose(
+            app.world().resource::<LegacyAssets>(),
+            app.world().resource::<legacy_ui::State>(),
+            800,
+            600,
+        );
+        for (name, shown) in [
+            ("ok button", true),
+            ("cancel button", true),
+            ("files button", cfg!(target_os = "macos")),
+        ] {
+            assert_eq!(
+                frame.hits.iter().any(|h| h.name == name),
+                shown,
+                "Import Bot: {name}"
+            );
+        }
+        let mut hq = app.world_mut().resource_mut::<Headquarters>();
+        hq.slot = 2;
+        let installed = pack::install_file(&original.join("Teams/Team0/Bot0.bot"), &root).unwrap();
+        hq.finish_import(installed).unwrap();
+        assert!(hq.teams.records[0].robots().contains(&2));
+        assert_eq!(std::fs::read(robot_path(&root, 0, 2)).unwrap(), bot);
+        assert_eq!(std::fs::read(robot_path(&root, 0, 1)).unwrap(), saved);
         assert_eq!(
             std::fs::read(original.join("Teams/Teams.txt")).unwrap(),
             source_bytes
