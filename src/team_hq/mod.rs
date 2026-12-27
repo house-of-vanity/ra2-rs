@@ -1086,6 +1086,27 @@ mod tests {
                 "robot:0", "robot:3", "robot:1", "robot:4", "robot:2", "robot:5"
             ]
         );
+        let mut hq = app.world_mut().resource_mut::<Headquarters>();
+        hq.dialog = Some(Dialog::Import);
+        hq.revision += 1;
+        app.update();
+        let frame = legacy_ui::layout::compose(
+            app.world().resource::<LegacyAssets>(),
+            app.world().resource::<legacy_ui::State>(),
+            800,
+            600,
+        );
+        for (name, shown) in [
+            ("ok button", true),
+            ("cancel button", true),
+            ("files button", cfg!(target_os = "macos")),
+        ] {
+            assert_eq!(
+                frame.hits.iter().any(|h| h.name == name),
+                shown,
+                "Import Bot: {name}"
+            );
+        }
         assert_eq!(
             std::fs::read(original.join("Teams/Teams.txt")).unwrap(),
             source_bytes
