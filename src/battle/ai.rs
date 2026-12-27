@@ -5,7 +5,7 @@ use crate::{
     gameplay::RobotBody,
 };
 use bevy::prelude::*;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, f32::consts::PI};
 
 pub(super) struct Brain {
     body: Entity,
@@ -359,18 +359,37 @@ fn weapon_intent(
     (distance <= 2.5 && facing >= 0.35, distance <= 6.0)
 }
 
-/// Native bindings explicitly specify the combat-facing side for stock robots.
-/// For custom designs, infer front/back only from a clearly offset weapon; a
-/// central or sideways weapon leaves the editor's forward direction unchanged.
+fn bindings(catalog: &crate::editor::catalog::Catalog) -> String {
+    std::fs::read_to_string(catalog.root.join("AI/Bindings.py")).unwrap_or_default()
+}
+
+pub(super) fn start_heading(
+    robot: &arena_core::robot::RobotDefinition,
+    catalog: &crate::editor::catalog::Catalog,
+) -> f32 {
+    if let Some(heading) = native_start_heading(&bindings(catalog), &robot.name) {
+        heading
+    } else if inferred_combat_sign(robot, catalog) < 0.0 {
+        PI
+    } else {
+        0.0
+    }
+}
+
 fn combat_sign(
     robot: &arena_core::robot::RobotDefinition,
     catalog: &crate::editor::catalog::Catalog,
 ) -> f32 {
-    if let Ok(bindings) = std::fs::read_to_string(catalog.root.join("AI/Bindings.py"))
-        && let Some(sign) = native_combat_sign(&bindings, &robot.name)
-    {
-        return sign;
-    }
+    native_combat_sign(&bindings(catalog), &robot.name)
+        .unwrap_or_else(|| inferred_combat_sign(robot, catalog))
+}
+
+/// For custom designs, infer front/back only from a clearly offset weapon; a
+/// central or sideways weapon leaves the editor's forward direction unchanged.
+fn inferred_combat_sign(
+    robot: &arena_core::robot::RobotDefinition,
+    catalog: &crate::editor::catalog::Catalog,
+) -> f32 {
     let Ok(frozen) = catalog.freeze(robot) else {
         return 1.0;
     };
@@ -397,50 +416,62 @@ fn combat_sign(
     }
 }
 
-fn native_combat_sign(bindings: &str, robot_name: &str) -> Option<f32> {
-    for line in bindings
+fn nose_setting(bindings: &str, robot_name: &str, quotes: &[char]) -> Option<String> {
+    bindings
         .lines()
         .map(str::trim)
         .filter(|line| line.starts_with("list.append("))
-    {
-        let Some((_, tail)) = line.split_once('"') else {
-            continue;
-        };
-        let Some((name, rest)) = tail.split_once('"') else {
-            continue;
-        };
-        if !name.eq_ignore_ascii_case(robot_name) {
-            continue;
-        }
-        if let Some((_, nose)) = rest.split_once("'nose'")
-            && let Some((_, value)) = nose.split_once(':')
-        {
-            let value = value
-                .split([',', '}'])
-                .next()
-                .unwrap_or("")
-                .trim()
-                .replace(' ', "");
-            if value == "math.pi" || value == "-math.pi" {
-                return Some(-1.0);
+        .find_map(|line| {
+            let (start, quote) = line.match_indices(quotes).next()?;
+            let (name, rest) = line[start + quote.len()..].split_once(quote)?;
+            if !name.eq_ignore_ascii_case(robot_name) {
+                return None;
             }
-            if value == "0" || value == "0.0" {
-                return Some(1.0);
-            }
-            // Side-facing or other angles cannot be represented by reversing
-            // throttle; retain ordinary drive orientation instead.
-            return Some(1.0);
-        }
-        return Some(1.0);
-    }
-    None
+            let nose = rest
+                .split_once("'nose'")
+                .and_then(|(_, tail)| tail.split_once(':'))
+                .and_then(|(_, value)| value.split([',', '}']).next())
+                .unwrap_or("0");
+            Some(nose.trim().replace(' ', ""))
+        })
+}
+
+// Keep the driving rule: only an explicit half turn in a stock-style binding
+// reverses throttle. A sideways start does not change how the robot steers.
+fn native_combat_sign(bindings: &str, robot_name: &str) -> Option<f32> {
+    let nose = nose_setting(bindings, robot_name, &['"'])?;
+    Some(match nose.as_str() {
+        "math.pi" | "-math.pi" => -1.0,
+        _ => 1.0,
+    })
+}
+
+// The script's nose offset has the opposite sign to the chassis-local yaw of
+// that side, so the start rotation uses the script angle directly.
+fn native_start_heading(bindings: &str, robot_name: &str) -> Option<f32> {
+    let nose = nose_setting(bindings, robot_name, &['\'', '"'])?;
+    Some(radians(&nose).unwrap_or(0.0))
+}
+
+fn radians(value: &str) -> Option<f32> {
+    let (value, divisor) = match value.split_once('/') {
+        Some((value, divisor)) => (value, divisor.parse::<f32>().ok()?),
+        None => (value, 1.0),
+    };
+    let angle = match value {
+        "math.pi" => PI,
+        "-math.pi" => -PI,
+        number => number.parse::<f32>().ok()?,
+    } / divisor;
+    angle.is_finite().then_some(angle)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{StuckPolicy, native_combat_sign, weapon_intent};
+    use super::{StuckPolicy, native_combat_sign, native_start_heading, weapon_intent};
     use crate::battle::ai_tactics::Rect;
     use bevy::prelude::{Vec2, Vec3};
+    use std::f32::consts::{FRAC_PI_2, PI};
     #[test]
     fn repeated_failed_recoveries_conserve_resources_until_target_moves() {
         let mut state = StuckPolicy::default();
@@ -497,5 +528,26 @@ mod tests {
         assert_eq!(native_combat_sign(bindings, "backslash"), Some(-1.0));
         assert_eq!(native_combat_sign(bindings, "Scout"), Some(1.0));
         assert_eq!(native_combat_sign(bindings, "Dummy"), None);
+        assert_eq!(native_start_heading(bindings, "backslash"), Some(PI));
+        assert_eq!(native_start_heading(bindings, "Scout"), Some(0.0));
+        assert_eq!(native_start_heading(bindings, "Dummy"), None);
+    }
+    #[test]
+    fn a_scripted_start_angle_does_not_change_throttle() {
+        let bindings = r#"
+            list.append( ("LugNut", "Rammer", { 'nose' : -math.pi / 2, 'turnspeed' : 1.0 }) )
+            list.append(('Infinity NL', 'Probe', {'tag': 'Infinity NL', 'nose': -math.pi / 2}))
+            list.append(("Number", "Probe", {'nose': 1.5}))
+            list.append(("Odd", "Probe", {'nose': side()}))
+        "#;
+        assert_eq!(native_start_heading(bindings, "LugNut"), Some(-FRAC_PI_2));
+        assert_eq!(
+            native_start_heading(bindings, "Infinity NL"),
+            Some(-FRAC_PI_2)
+        );
+        assert_eq!(native_start_heading(bindings, "Number"), Some(1.5));
+        assert_eq!(native_start_heading(bindings, "Odd"), Some(0.0));
+        assert_eq!(native_combat_sign(bindings, "LugNut"), Some(1.0));
+        assert_eq!(native_combat_sign(bindings, "Infinity NL"), None);
     }
 }

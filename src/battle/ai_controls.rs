@@ -89,14 +89,14 @@ impl WiringAnalysis {
                         .copied()
                         .into_iter()
                         .chain(rig.objects.get(i).into_iter().flatten().copied())
+                        .map(move |body| (i, body))
                 })
-                .find(|&body| descendant(rig, joint.child, body));
+                .find(|&(_, body)| descendant(rig, joint.child, body));
             if joint.kind == ActuatorKind::Spin
-                && let Some(body) = wheel_body
+                && let Some((wheel, body)) = wheel_body
             {
                 // Rolling without slip makes the centre velocity opposite to
                 // the contact point velocity ω × (-up): v = ω × up.
-                // The tyre solver uses the same axle × ground-normal direction.
                 let tangent = (rotation * joint.axis).cross(Vec3::Y).dot(forward);
                 if tangent.is_finite() && tangent.abs() > 0.05 {
                     let position = rig
@@ -106,7 +106,7 @@ impl WiringAnalysis {
                     let side = (rotation * position).dot(left);
                     wheels.push(Wheel {
                         component: joint.component,
-                        forward_sign: tangent.signum(),
+                        forward_sign: tangent.signum() * rig.drive_sign(wheel),
                         side: if side.is_finite() { side } else { 0.0 },
                     });
                     continue;
@@ -574,6 +574,22 @@ mod tests {
         }
         let out = native.evaluate(&r, &ai.samples(Intent::default()));
         assert_eq!((out[1].drive, out[3].drive), (0.0, 0.0));
+    }
+    #[test]
+    fn a_reversed_wheel_gets_the_opposite_command() {
+        let (r, mut rig) = fixture();
+        rig.reversed_wheels = vec![4];
+        let mut ai = AiControls::new(WiringAnalysis::new(&r, &rig));
+        let mut native = Controls::default();
+        for (forward, turn, drives) in [(1.0, 0.0, (-1.0, -1.0)), (0.0, 1.0, (1.0, -1.0))] {
+            let intent = Intent {
+                forward,
+                turn,
+                fire: false,
+            };
+            let out = native.evaluate(&r, &ai.samples(intent));
+            assert_eq!((out[1].drive, out[3].drive), drives);
+        }
     }
     #[test]
     fn heading_rotates_geometry_and_invalid_bindings_are_ignored() {
