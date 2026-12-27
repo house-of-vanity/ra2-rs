@@ -256,6 +256,7 @@ fn crush_board_and_tank_maps_match_workshop_placements() {
         destruction_check: false,
         damage_demo: false,
         damage_check: false,
+        plugins: Default::default(),
     });
     world.run_system_once(viewport::setup).unwrap();
     let mut view = world.remove_resource::<View>().unwrap();

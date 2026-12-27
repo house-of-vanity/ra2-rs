@@ -22,7 +22,7 @@ use std::{
 };
 
 #[derive(Clone, Debug)]
-enum Dialog {
+pub(crate) enum Dialog {
     Team(Option<usize>),
     DeleteTeam,
     Scrap,
@@ -33,20 +33,21 @@ enum Dialog {
     Event(usize),
 }
 #[derive(Resource)]
+#[cfg_attr(test, derive(Default))]
 pub struct Headquarters {
     pub root: PathBuf,
     pub teams: Teams,
     pub selected: Option<usize>,
     pub slot: usize,
-    slot_selected: bool,
+    pub(crate) slot_selected: bool,
     tab: usize,
-    dialog: Option<Dialog>,
+    pub(crate) dialog: Option<Dialog>,
     logo: String,
-    revision: u64,
+    pub(crate) revision: u64,
 }
 pub struct TeamHqPlugin;
 #[derive(SystemSet, Debug, Clone, Hash, PartialEq, Eq)]
-struct Input;
+pub(crate) struct Input;
 impl Plugin for TeamHqPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup.after(legacy_ui::assets::load))
@@ -551,7 +552,7 @@ fn robot_cells(hq: &Headquarters, id: usize, assets: &mut LegacyAssets) -> Vec<C
     cells
 }
 #[allow(clippy::too_many_arguments)]
-fn sync(
+pub(crate) fn sync(
     mut hq: ResMut<Headquarters>,
     nav: Res<Navigation>,
     mut ui: ResMut<legacy_ui::State>,

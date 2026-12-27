@@ -15,10 +15,17 @@ fn scout_ai_drives_toward_opponent_headlessly() {
     check_approach("AI/Team0/Bot0.bot", "front", Vec2::new(0., 1.));
 }
 
-#[test]
-#[ignore = "requires original assets; known failure: Scout stalls on bridge approach"]
-fn scout_navigates_from_lower_floor_towards_bridge() {
-    let (mut app, _) = native_garage("AI/Team0/Bot0.bot");
+fn start_ai(app: &mut App) {
+    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
+    app.init_resource::<crate::multiplayer::Multiplayer>()
+        .add_systems(
+            FixedUpdate,
+            (ai::plan, ai::act).chain().before(drive::motors),
+        );
+}
+
+fn bridge(path: &str, hazards: bool) -> (App, super::Arena, super::arena::Loaded) {
+    let (mut app, _) = native_garage(path);
     app.update();
     let root = std::path::PathBuf::from(std::env::var_os("RA2_GAME_DIR").unwrap());
     let descriptor = crate::content::arenas::load(&root)
@@ -26,10 +33,7 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
         .into_iter()
         .find(|a| a.key == "bridge")
         .unwrap();
-    let (context, bodies) = {
-        let garage = app.world().resource::<Garage>();
-        (garage.context, garage.bodies.clone())
-    };
+    let context = app.world().resource::<Garage>().context;
     let old_environment: Vec<Entity> = app
         .world_mut()
         .query::<(Entity, &Name)>()
@@ -42,6 +46,7 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
             e.despawn();
         }
     }
+    let arena = descriptor.clone();
     let loaded = app
         .world_mut()
         .run_system_once(
@@ -53,7 +58,7 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
                 super::arena::spawn(
                     &mut commands,
                     context,
-                    false,
+                    hazards,
                     &descriptor,
                     &catalog,
                     &GarageConfig::default(),
@@ -65,6 +70,85 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
         )
         .unwrap()
         .unwrap();
+    (app, arena, loaded)
+}
+
+pub(crate) fn parked_match(path: &str, start: Vec3, opponent: Vec3) -> (App, [Entity; 2]) {
+    let (mut app, arena, loaded) = bridge(path, true);
+    let root = std::path::PathBuf::from(std::env::var_os("RA2_GAME_DIR").unwrap());
+    let robots = [("Teams/Team0/Bot0.bot", opponent), (path, start)].map(|(path, at)| {
+        let bytes = std::fs::read(root.join(path)).unwrap();
+        (ra2_formats::bot::decode(&bytes).unwrap(), at)
+    });
+    let robots = app
+        .world_mut()
+        .run_system_once(
+            move |mut commands: Commands,
+                  mut garage: ResMut<Garage>,
+                  catalog: Res<crate::editor::catalog::Catalog>,
+                  mut meshes: ResMut<Assets<Mesh>>,
+                  mut materials: ResMut<Assets<StandardMaterial>>,
+                  mut images: ResMut<Assets<Image>>| {
+                garage.instance.clear(&mut commands);
+                let context = garage.context;
+                std::array::from_fn::<_, 2, _>(|i| {
+                    let (document, at) = &robots[i];
+                    let mut robot =
+                        RobotInstance::new(i as u32 + 1, context, GarageConfig::default());
+                    robot.group = Group::from_bits_retain(2 << i);
+                    let centre = Vec3::new(0., at.y, 0.);
+                    robot.placement =
+                        Some(Transform::from_translation(*at).looking_at(centre, Vec3::Y));
+                    crate::gameplay::spawn::robot(
+                        &mut commands,
+                        &mut robot,
+                        document,
+                        &catalog,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                    .unwrap();
+                    robot.active = true;
+                    robot.running = true;
+                    robot
+                })
+            },
+        )
+        .unwrap();
+    let bodies = [0, 1].map(|i| robots[i].bodies[0]);
+    app.insert_resource(Session {
+        context: app.world().resource::<Garage>().context,
+        phase: Phase::Playing,
+        robots: robots.into(),
+        arenas: vec![arena],
+        arena_state: loaded.state,
+        hazards_runtime: loaded.traps,
+        environment: loaded.entities,
+        ..default()
+    });
+    for _ in 0..crate::STEP.recip() as usize {
+        app.update();
+    }
+    start_ai(&mut app);
+    app.add_systems(
+        FixedUpdate,
+        (super::arena::tick, super::step)
+            .chain()
+            .after(PhysicsSet::Writeback)
+            .after(crate::gameplay::damage::contacts),
+    );
+    (app, bodies)
+}
+
+#[test]
+#[ignore = "requires original assets; known failure: Scout stalls on bridge approach"]
+fn scout_navigates_from_lower_floor_towards_bridge() {
+    let (mut app, _, loaded) = bridge("AI/Team0/Bot0.bot", false);
+    let (context, bodies) = {
+        let garage = app.world().resource::<Garage>();
+        (garage.context, garage.bodies.clone())
+    };
     let initial = app.world().get::<Transform>(bodies[0]).unwrap().translation;
     let start = Vec3::new(0., -1.95, 6.5);
     for &body in &bodies {
@@ -97,8 +181,7 @@ fn scout_navigates_from_lower_floor_towards_bridge() {
         environment: loaded.entities,
         ..default()
     });
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    start_ai(&mut app);
     let mut best = start.distance(goal);
     let mut highest = start.y;
     for _ in 0..(crate::STEP.recip() as usize * 120) {
@@ -150,8 +233,7 @@ fn check_approach(path: &str, direction: &str, offset: Vec2) {
         robots: vec![opponent, scout],
         ..default()
     });
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    start_ai(&mut app);
 
     let initial_distance = start.translation.distance(target_position);
     let mut closest = initial_distance;
@@ -295,9 +377,8 @@ fn native_ai_robots_approach_and_contact_each_other() {
     let mut movement = [0.0_f32; 2];
     let mut contact_ticks = 0;
     let mut attributed_damage = [false; 2];
-    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
     app.world_mut().resource_mut::<Session>().phase = Phase::Playing;
-    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    start_ai(&mut app);
     for _ in 0..(crate::STEP.recip() as usize * 10) {
         app.update();
         let current = positions(app.world());

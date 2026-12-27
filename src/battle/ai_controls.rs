@@ -227,6 +227,10 @@ struct Cached {
 }
 
 impl AiControls {
+    pub fn steers(&self) -> bool {
+        self.analysis.has_steering()
+    }
+
     pub fn new(analysis: WiringAnalysis) -> Self {
         let cooldown = vec![0; analysis.robot.components.len()];
         Self {
