@@ -69,7 +69,7 @@ fn install_content(app: &AndroidApp, data_dir: &Path) -> Result<PathBuf, String>
     let temporary = data_dir.join(format!("{GAME_DIR}.tmp"));
     remove_dir(&temporary)?;
     // Keep user data (settings, saves, multiplayer contacts) outside the game directory.
-    unpack(BufReader::with_capacity(1 << 20, &mut archive), &temporary)?;
+    crate::unzip::unpack(BufReader::with_capacity(1 << 20, &mut archive), &temporary)?;
     fs::write(temporary.join(MARKER), &id).map_err(|e| e.to_string())?;
     remove_dir(&target)?;
     fs::rename(&temporary, &target).map_err(|e| e.to_string())?;
@@ -82,27 +82,6 @@ fn remove_dir(path: &Path) -> Result<(), String> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
         _ => Ok(()),
     }
-}
-
-fn unpack(reader: impl Read + io::Seek, destination: &Path) -> Result<(), String> {
-    let mut zip = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
-    for index in 0..zip.len() {
-        let mut entry = zip.by_index(index).map_err(|e| e.to_string())?;
-        let Some(relative) = entry.enclosed_name() else {
-            continue;
-        };
-        let path = destination.join(relative);
-        if entry.is_dir() {
-            fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-            continue;
-        }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let mut file = fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        io::copy(&mut entry, &mut file).map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    Ok(())
 }
 
 /// Without a multicast lock the Wi-Fi chip drops incoming broadcasts while the screen is dim,
