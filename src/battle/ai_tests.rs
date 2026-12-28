@@ -483,3 +483,55 @@ fn native_robot_aims_before_it_fires() {
         "only {strokes} strokes at an opponent in reach"
     );
 }
+
+/// The opponent stands still. M.A.D. has no weapon to fire: it runs at it, backs off, and comes again.
+#[test]
+#[ignore = "requires original M.A.D. and garage assets (RA2_GAME_DIR)"]
+fn native_robot_charges_again_and_again() {
+    let (mut app, _) = native_garage("AI/Team6/Bot0.bot");
+    app.init_resource::<crate::multiplayer::Multiplayer>();
+    for _ in 0..240 {
+        app.update();
+    }
+    let context = app.world().resource::<Garage>().context;
+    let mut robot = std::mem::replace(
+        &mut app.world_mut().resource_mut::<Garage>().instance,
+        RobotInstance::new(0, context, GarageConfig::default()),
+    );
+    robot.id = 2;
+    robot.running = true;
+    let body = robot.bodies[0];
+    let root = *app.world().get::<Transform>(body).unwrap();
+    let ahead = root.translation - root.rotation * Vec3::Z * 3.5;
+    let target = app
+        .world_mut()
+        .spawn((
+            RobotBody,
+            Collider::ball(0.5),
+            Transform::from_translation(ahead),
+        ))
+        .id();
+    let mut opponent = RobotInstance::new(1, context, GarageConfig::default());
+    opponent.running = true;
+    opponent.bodies.push(target);
+    opponent.damage.bodies.push(BodyParts::default());
+    app.insert_resource(Session {
+        context,
+        phase: Phase::Playing,
+        robots: vec![opponent, robot],
+        ..default()
+    });
+    app.world_mut().resource_mut::<Navigation>().page = Page::Match;
+    app.add_systems(FixedUpdate, ai::update.before(drive::motors));
+    let (mut runs, mut near) = (0, false);
+    for _ in 0..1440 {
+        app.update();
+        let pose = app.world().get::<Transform>(body).unwrap();
+        let distance = pose.translation.xz().distance(ahead.xz());
+        if distance < 2. && !near {
+            runs += 1;
+        }
+        near = distance < if near { 3. } else { 2. };
+    }
+    assert!(runs >= 2, "only {runs} runs at the opponent in 12 s");
+}

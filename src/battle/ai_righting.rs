@@ -6,6 +6,31 @@ pub(super) const TICK: u32 = (0.125 / crate::STEP) as u32;
 /// The scripts choose what to do once in 8 ticks. They stop the motors for the first of them.
 pub(super) const THINK: u32 = 8 * TICK;
 
+/// The one countdown that all moves of a robot share, in physics steps.
+#[derive(Default)]
+pub(super) struct Clock {
+    step: u32,
+    /// When the script last chose what to do.
+    thought: u32,
+}
+impl Clock {
+    /// The number of this tick, if the scripts act in this step. The very first only thinks.
+    pub fn tick(&self) -> Option<u32> {
+        (self.step > 0 && self.step.is_multiple_of(TICK)).then_some(self.step / TICK)
+    }
+    /// It chooses what to do in this step, after it has acted.
+    pub fn thinks(&self) -> bool {
+        self.step == self.thought || self.step - self.thought >= THINK
+    }
+    /// It chooses now, and then again after 8 ticks: its move has ended early.
+    pub fn think(&mut self) {
+        self.thought = self.step;
+    }
+    pub fn advance(&mut self) {
+        self.step += 1;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Handler {
     /// Flipper, Chopper and Poker fire their weapons.
@@ -16,60 +41,71 @@ enum Handler {
 
 pub(super) struct Righting {
     handler: Option<Handler>,
-    over: bool,
-    /// Steps since the last thought.
-    step: u32,
-    /// Where to go on in the list of directions, also after another fall.
-    direction: usize,
+    /// It was on its back at the last thought, and can't drive like that.
+    pub over: bool,
+    pub clock: Clock,
+    /// How many ticks it has done this, also before another fall: the handler goes on from there.
+    done: usize,
+    intent: Intent,
 }
 impl Righting {
     pub fn new(bindings: &str, robot: &str) -> Self {
         Self {
             handler: handler(bindings, robot),
             over: false,
-            step: 0,
-            direction: 0,
+            clock: Clock::default(),
+            done: 0,
+            intent: Intent::default(),
         }
     }
-    /// Call once per physics step. While it returns something, the robot does nothing else.
+    /// The handler does one tick. Returns how many it has done before.
+    pub fn handle(&mut self) -> usize {
+        self.done += 1;
+        self.done - 1
+    }
+    /// The script presses its triggers in this step. That counts even if the robot is up again:
+    /// a thought stops the motors, but takes no press back. Known after `update`.
+    pub fn fires(&self) -> bool {
+        self.intent.fire
+    }
+    /// Call once per physics step, last: it moves the clock on. While it returns something, the
+    /// robot moves like that.
     pub fn update(&mut self, upside_down: bool) -> Option<Intent> {
-        let step = self.step;
-        self.step = (step + 1) % THINK;
-        if step == 0 {
-            self.over = upside_down;
-        }
-        let handler = self.handler.filter(|_| self.over)?;
-        if step < TICK {
-            return Some(Intent::default());
-        }
-        Some(match handler {
-            Handler::Fire => Intent {
-                fire: step == TICK,
-                ..Default::default()
-            },
-            Handler::Drive => {
-                const DIRECTIONS: [(f32, f32); 8] = [
-                    (1., 1.),
-                    (0., 1.),
-                    (-1., 1.),
-                    (1., 0.),
-                    (-1., 0.),
-                    (1., -1.),
-                    (0., -1.),
-                    (-1., -1.),
-                ];
+        self.intent.fire = false;
+        if let Some(handler) = self.handler.filter(|_| self.over)
+            && self.clock.tick().is_some()
+        {
+            const DIRECTIONS: [(f32, f32); 8] = [
+                (1., 1.),
+                (0., 1.),
+                (-1., 1.),
+                (1., 0.),
+                (-1., 0.),
+                (1., -1.),
+                (0., -1.),
+                (-1., -1.),
+            ];
+            let done = self.handle();
+            match handler {
+                Handler::Fire => self.intent.fire = done.is_multiple_of(8),
                 // Each direction has 4 ticks. The next thought cuts every second one short.
-                let (forward, turn) = DIRECTIONS[self.direction];
-                if step == 5 * TICK - 1 || step == THINK - 1 {
-                    self.direction = (self.direction + 1) % DIRECTIONS.len();
-                }
-                Intent {
-                    forward,
-                    turn,
-                    fire: false,
+                Handler::Drive => {
+                    let (forward, turn) = DIRECTIONS[done / 4 % 8];
+                    self.intent = Intent {
+                        forward,
+                        turn,
+                        fire: false,
+                    };
                 }
             }
-        })
+        }
+        if self.clock.thinks() {
+            self.clock.think();
+            self.over = upside_down && self.handler.is_some();
+            (self.intent.forward, self.intent.turn) = (0., 0.);
+        }
+        self.clock.advance();
+        self.handler.filter(|_| self.over).map(|_| self.intent)
     }
 }
 
@@ -111,6 +147,22 @@ mod tests {
         }
         assert_eq!(shots, [135, 255]);
         assert!(scout.update(false).is_none());
+    }
+    #[test]
+    fn a_press_counts_even_if_the_robot_gets_up_in_the_same_tick() {
+        for stays in [false, true] {
+            let mut scout = Righting::new(BINDINGS, "Scout");
+            // While it waited after its last weapon, it did one tick of this already.
+            scout.handle();
+            let mut shots = vec![];
+            for step in 0..240 {
+                let moves = scout.update(step < 120 || stays).is_some();
+                assert_eq!(moves, step < 120 || stays, "{step}");
+                shots.extend(scout.fires().then_some(step));
+            }
+            // The eighth tick after the first press is the one that thinks.
+            assert_eq!(shots, [120], "{stays}");
+        }
     }
     #[test]
     fn other_robots_try_eight_directions_and_stop_at_each_thought() {

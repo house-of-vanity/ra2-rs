@@ -1,6 +1,8 @@
 //! Computer players use the same controller and actuator path as human players.
 use super::{
-    Phase, Session, ai_controls,
+    Phase, Session,
+    ai_charge::Field,
+    ai_controls,
     ai_engage::{Approach, Engage},
     ai_righting::Righting,
     ai_tactics,
@@ -12,6 +14,9 @@ use crate::{
 use bevy::prelude::*;
 use bevy_rapier3d::prelude::{Collider, Velocity};
 use std::collections::BTreeMap;
+
+/// From this difference in height on, the way to an enemy may lead over a ramp.
+const LEVEL: f32 = 0.65;
 
 pub(super) struct Brain {
     body: Entity,
@@ -172,9 +177,15 @@ pub(crate) fn update(
             })
         })
         .collect();
-    let look = brains
-        .values()
-        .any(|brain| brain.engage.as_ref().is_some_and(Engage::ticks));
+    let traps: Vec<_> = session
+        .hazards_runtime
+        .iter()
+        .map(|trap| trap.spec.location)
+        .collect();
+    let danger: Vec<_> = hazards.iter().map(|hazard| hazard.area).collect();
+    let look = brains.values().any(|brain| {
+        brain.righting.clock.tick().is_some() && brain.engage.as_ref().is_some_and(Engage::looks)
+    });
     let running: Vec<_> = session
         .robots
         .iter()
@@ -224,13 +235,21 @@ pub(crate) fn update(
                 height_target: None,
                 stuck: StuckPolicy::default(),
                 righting: Righting::new(&bindings, &document.name),
-                engage: Engage::new(&bindings, document, rig, &catalog).filter(|engage| {
+                engage: Engage::new(
+                    &bindings,
+                    document,
+                    rig,
+                    &catalog,
+                    mode != arena_core::match_rules::Mode::TableTop,
+                )
+                .filter(|engage| {
                     use arena_core::match_rules::Mode::{KingOfHill, TableTop};
                     match mode {
                         // The scripts don't engage there. They `Reign`, which is still missing.
                         KingOfHill => false,
-                        // `AvoidEdges` is missing too, and a car needs room to turn away.
-                        TableTop => !engage.is_car(),
+                        // `AvoidEdges` is missing too: no charging, and a car needs room to
+                        // turn away.
+                        TableTop => !engage.is_car() && engage.has_weapons(),
                         _ => true,
                     }
                 }),
@@ -251,9 +270,15 @@ pub(crate) fn update(
         }
         let health = &robot.damage.health;
         let fired = brain.engage.as_mut().map_or(vec![], |engage| {
-            engage.update(health, &robot.bodies, &running, &solids)
+            engage.update(
+                &mut brain.righting,
+                health,
+                &robot.bodies,
+                &running,
+                &solids,
+            )
         });
-        let engages = brain.engage.as_ref().is_some_and(|e| e.armed(health));
+        let engages = brain.engage.as_ref().is_some_and(Engage::drives);
         // It may stand still to aim, but not until it is counted out.
         let counting = session.immobility_countdown[robot.id as usize - 1] > 0;
         let aims = !counting && brain.engage.as_ref().is_some_and(|e| e.aiming);
@@ -285,7 +310,7 @@ pub(crate) fn update(
         if brain.height_target != decision.target {
             brain.height_target = None;
         }
-        if target.is_some_and(|target| (target.y - self_position.y).abs() > 0.65) {
+        if target.is_some_and(|target| (target.y - self_position.y).abs() > LEVEL) {
             brain.height_target = decision.target;
         }
         let needs_height_route = brain.height_target.is_some()
@@ -341,36 +366,60 @@ pub(crate) fn update(
         if let Some(waypoint) = height_waypoint {
             direction = (waypoint - location).normalize_or_zero();
         }
-        let approach = decision.target.zip(target).and_then(|(enemy, position)| {
+        let charged = brain.engage.as_ref().and_then(Engage::target);
+        let approach = |(enemy, position): (u32, Vec3)| {
             let detour = match decision.tactic {
                 ai_tactics::Tactic::Attack => false,
                 ai_tactics::Tactic::Avoid => true,
                 _ => return None,
             };
+            let rotation = poses.get(body).ok()?.rotation;
+            let side = brain.engage.as_ref()?.side;
+            let (nose, front) = nose(rotation, side, brain.combat_sign);
+            let front = front.unwrap_or(forward);
             let to = |point: Vec2| {
                 let way = point - location;
-                (forward.angle_to(way), way.length())
+                (front.angle_to(way), way.length())
             };
+            let climbs = (position.y - self_position.y).abs() > LEVEL;
             let velocity = velocities.get(body).ok()?;
-            let nose = poses.get(body).ok()?.rotation * Vec3::NEG_Z * brain.combat_sign;
             let aim = to(position.xz());
             Some(Approach {
                 enemy,
                 aim,
                 way: match height_waypoint.or(brain.waypoint) {
                     Some(point) => to(point),
-                    None if detour => (forward.angle_to(direction), aim.1),
+                    None if detour => (front.angle_to(direction), aim.1),
                     None => aim,
                 },
-                detour,
+                // Charging goes straight at the enemy, unless that is on another level.
+                detour: detour || charged.is_some() && height_waypoint.is_some() && climbs,
                 speed: velocity.linear.dot(nose),
                 turning: -velocity.angular.y,
+                upside_down: (rotation * Vec3::Y).y < 0.,
+                field: Field {
+                    me: self_position,
+                    enemy: position,
+                    front,
+                    trap: traps.iter().copied().min_by(|a, b| {
+                        let gap = |trap: &Vec3| trap.xz().distance(position.xz());
+                        gap(a).total_cmp(&gap(b))
+                    }),
+                    walls: &brain.obstacles,
+                    traps: &danger,
+                    bounds,
+                },
             })
-        });
+        };
+        let chosen = decision.target.zip(target);
+        // A charge stays with its enemy until the next thought.
+        let kept = charged.filter(|id| Some(*id) != decision.target);
+        let kept = kept.and_then(|id| approach((id, *positions.get(&id)?)));
+        let chosen = chosen.filter(|_| engages && !waiting).and_then(approach);
         let engaged = brain
             .engage
             .as_mut()
-            .and_then(|e| e.drive(approach.filter(|_| engages && !waiting)));
+            .and_then(|e| e.drive(chosen, kept, &mut brain.righting));
         let dot = forward.dot(direction).clamp(-1.0, 1.0);
         let mut turn = (forward.y * direction.x - forward.x * direction.y).clamp(-1.0, 1.0);
         let reverse_allowed = matches!(
@@ -398,7 +447,8 @@ pub(crate) fn update(
             .get(body)
             .is_ok_and(|p| (p.rotation * Vec3::Y).y < 0.0);
         let righting = brain.righting.update(upside_down);
-        if righting.is_some_and(|intent| intent.fire) {
+        let presses = brain.righting.fires();
+        if presses {
             // The scripts press the trigger whether or not the weapon has reloaded.
             brain.controls.skip_reload();
         }
@@ -423,7 +473,7 @@ pub(crate) fn update(
         };
         let mut samples = brain.controls.samples_with_spin(
             ai_controls::Intent {
-                fire: fire || intent.fire,
+                fire: fire || presses,
                 ..intent
             },
             spin_up,
@@ -437,6 +487,13 @@ pub(crate) fn update(
         }
         robot.commands = commands;
     }
+}
+
+/// Where the front of a robot points, in space and on the floor (4df320). `side` is for one that
+/// is built sideways: on its back that front is on the other side. `None` if it stands on end.
+fn nose(rotation: Quat, side: f32, sign: f32) -> (Vec3, Option<Vec2>) {
+    let nose = rotation * Quat::from_rotation_y(-side) * Vec3::NEG_Z * sign;
+    (nose, nose.xz().try_normalize())
 }
 
 fn weapon_intent(
@@ -542,9 +599,24 @@ fn native_combat_sign(bindings: &str, robot_name: &str) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{StuckPolicy, native_combat_sign, weapon_intent};
+    use super::{StuckPolicy, native_combat_sign, nose, weapon_intent};
     use crate::battle::ai_tactics::Rect;
-    use bevy::prelude::{Vec2, Vec3};
+    use bevy::prelude::{Quat, Vec2, Vec3};
+    use std::f32::consts::{FRAC_PI_2, PI};
+    #[test]
+    fn a_sideways_nose_changes_sides_when_the_robot_rolls_over() {
+        let front = |rotation, side| nose(rotation, side, 1.).1.map(|front| front.round());
+        for (side, upright, rolled) in [
+            (0., Vec2::NEG_Y, Vec2::NEG_Y),
+            (FRAC_PI_2, Vec2::X, Vec2::NEG_X),
+        ] {
+            assert_eq!(front(Quat::IDENTITY, side), Some(upright));
+            assert_eq!(front(Quat::from_rotation_z(PI), side), Some(rolled));
+        }
+        // Halfway it points straight up or down.
+        let up = nose(Quat::from_xyzw(-0.5, -0.5, -0.5, 0.5), 0., 1.);
+        assert_eq!((up.0.y.abs(), up.1), (1., None));
+    }
     #[test]
     fn repeated_failed_recoveries_conserve_resources_until_target_moves() {
         let mut state = StuckPolicy::default();
