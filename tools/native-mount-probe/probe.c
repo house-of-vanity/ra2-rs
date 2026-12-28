@@ -144,6 +144,27 @@ static u32 material_vtable[4], own_material[4], other_material[4], scene_owner[1
 static u32 THISCALL material_type(void *self) { return ((u32 *)self)[2]; }
 static u32 THISCALL type_id(void *self) { return (u32)self == 0x715dc8 ? 2 : 1; }
 static void *scene(void) { return scene_owner; }
+static u32 damage_calls, effects_calls;
+static void THISCALL count_damage(void *self, int target, void *part, int source, void *other,
+                                  float amount, void *point, void *normal, int flags) {
+    damage_calls++;
+}
+static void THISCALL count_effects(void *self, int target, void *part, int source, void *other,
+                                   float amount, void *point, void *normal, float speed, int a, int b) {
+    effects_calls++;
+}
+static void probe_contact_dispatch(void) {
+    typedef void THISCALL (*dispatch_fn)(void *, int, void *, int, void *, float, void *, void *, float, int, int);
+    static u32 world[256];
+    patch(0x4175b0, count_damage);
+    patch(0x417510, count_effects);
+    float hits[] = {4.340533f, 9.999999f, 10.f, 10.000001f};
+    for (int i = 0; i < sizeof(hits) / sizeof(hits[0]); i++) {
+        damage_calls = effects_calls = 0;
+        ((dispatch_fn)0x417330)(world, -1, 0, -1, 0, hits[i], 0, 0, 99.f, 0, 0);
+        puts("CONTACT "); hex(damage_calls); hex(effects_calls); vec(hits + i, 1);
+    }
+}
 static void probe_materials(void) {
     patch(0x4cfdf0,type_id);patch(0x401dc0,scene);patch(0x46c020,master);
     material_vtable[2]=(u32)material_type;
@@ -198,6 +219,7 @@ void probe_main(void) {
     puts("MOUNT SOCKET\n"); vec(target_q, 4);
     probe_hinges();
     probe_impacts();
+    probe_contact_dispatch();
     probe_materials();
     puts("MATH END\n");
 }

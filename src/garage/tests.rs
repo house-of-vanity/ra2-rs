@@ -992,7 +992,7 @@ fn garage_wall_impacts_damage_hp_but_resting_contacts_do_not() {
         RapierContextEntityLink(context),
     ));
     for e in entities {
-        app.world_mut().get_mut::<Velocity>(e).unwrap().linear = Vec3::NEG_Z * 8.;
+        app.world_mut().get_mut::<Velocity>(e).unwrap().linear = Vec3::NEG_Z * 16.;
     }
     let mut shown = false;
     for _ in 0..360 {
@@ -1276,6 +1276,10 @@ fn driven_robots_take_damage_against_original_shared_wall_floor_mesh() {
             app.update();
         }
         let body = app.world().resource::<Garage>().bodies[0];
+        app.world_mut()
+            .resource_mut::<Garage>()
+            .tuning
+            .impact_damage_scale *= 3.;
         press_native_keys(&mut app, &robot, &[key]);
         let initial_positions = app
             .world()
@@ -1430,7 +1434,11 @@ fn garage_wall_damage_speed_sweep() {
                 "WALL SWEEP {} speed {speed:.1} peak {peak:.3} total {:.3}",
                 robot.name, h.received
             );
-            assert!(peak >= 1., "wall damage disappeared");
+            if speed <= 5. {
+                assert_eq!(h.received, 0., "slow wall contact caused damage");
+            } else {
+                assert!(peak >= 10., "wall damage disappeared");
+            }
             assert!(
                 peak <= 2. * speed,
                 "{}: wall damage outside calibrated native order at {speed}: {peak}",

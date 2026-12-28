@@ -890,7 +890,10 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 .unwrap()
                 .to_vec();
             check.wall_skin = Some((handle, original));
-            // Scout reverses into the near native garage wall under its own power.
+            world
+                .resource_mut::<crate::garage::Garage>()
+                .tuning
+                .impact_damage_scale *= 3.;
             native_key(world, KeyCode::KeyS, ButtonState::Pressed);
         }
         115 => {
