@@ -463,6 +463,7 @@ mod tests {
             speed: 1.0,
             return_speed: 1.0,
             force: 1.0,
+            load: [0.; 2],
             burst_force: 1.0,
             electricity: 0.0,
             air: 0.0,

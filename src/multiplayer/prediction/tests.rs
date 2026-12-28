@@ -490,3 +490,89 @@ fn native_prediction_rebuild_keeps_authoritative_detachment_and_hp() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+#[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
+fn native_prediction_keeps_a_spinning_weapon_in_step_with_the_host() {
+    // Berserker's heavy bar speeds up, then the robot drives it into the garage wall.
+    // A copy starts from the host's frame at every fourth step, 24 steps behind.
+    let (source, initial) = source("Berserker");
+    let mut host = Scene::new(source.clone()).unwrap();
+    host.restore(&initial).unwrap();
+    let mut copy = Scene::new(source).unwrap();
+    let weapon = |scene: &Scene| {
+        let robot = scene.robot();
+        let joints = &robot.rig.as_ref().unwrap().joints;
+        let spins = |j: &arena_core::mechanism::RigJoint| {
+            j.kind == arena_core::mechanism::ActuatorKind::Spin
+                && robot.damage.bodies[j.child].wheels.is_empty()
+        };
+        let i = joints.iter().position(spins).unwrap();
+        let spin = |body: usize| {
+            let velocity = scene
+                .app
+                .world()
+                .get::<bevy_rapier3d::prelude::Velocity>(robot.bodies[body]);
+            velocity.unwrap().angular
+        };
+        let speed = (spin(joints[i].child) - spin(joints[i].parent)).length();
+        (robot.states[i].clone(), speed)
+    };
+    let mut p = Prediction::default();
+    let mut stats = Stats::default();
+    p.confirm(Some(host.source.clone()), &initial, 0, &mut stats)
+        .unwrap();
+    let mut frames = VecDeque::new();
+    let mut inputs = vec![];
+    let (mut slowest, mut free, mut hit) = (f32::INFINITY, vec![], vec![]);
+    for step in 1..=720 {
+        let controllers = &host.robot().document.as_ref().unwrap().controllers;
+        let mut levels = vec![];
+        for c in controllers {
+            // From an even step on, so that the host's frames fall into the middle of a native one.
+            let on =
+                c.name.contains("Spin") && step >= 2 || c.name.contains("Forward") && step >= 300;
+            levels.extend((0..c.keys.len()).map(|key| if on && key == 0 { 255 } else { 0 }));
+        }
+        p.advance(levels, &mut stats);
+        inputs.push(p.pending.back().unwrap().clone());
+        host.step(inputs.last().unwrap());
+        if step % 4 == 0 {
+            frames.push_back((step as usize, frame(&host, step, step)));
+        }
+        if frames.len() > 6 {
+            let (at, late) = frames.pop_front().unwrap();
+            p.confirm(None, &late, 0, &mut stats).unwrap();
+            copy.restore(&late).unwrap();
+            for input in &inputs[at..] {
+                copy.step(input);
+            }
+            let ((a, there), (b, here)) = (weapon(&host), weapon(&copy));
+            assert_eq!(a.returning, b.returning, "half of a native step, {step}");
+            let error = (there - here).abs().max((a.position - b.position).abs());
+            if step < 300 {
+                free.push(error);
+            } else {
+                hit.push(error);
+                slowest = slowest.min(there);
+            }
+        }
+    }
+    let share = |errors: &mut Vec<f32>, part: usize| {
+        errors.sort_by(f32::total_cmp);
+        errors[errors.len() * part / 100]
+    };
+    let [middle, free, hit] = [
+        share(&mut free, 50),
+        share(&mut free, 90),
+        share(&mut hit, 90),
+    ];
+    println!(
+        "off by {middle:.4} (p90 {free:.4}) rad/s spinning up, p90 {hit:.3} in hits, slowest {slowest:.1}; hull p95 {:.4} m",
+        stats.p95()
+    );
+    assert!(slowest < 6., "nothing stopped the bar: {slowest:.1} rad/s");
+    // Exact but for the moments when the bar touches something: a new scene has no contacts yet.
+    assert!(middle < 0.02, "{middle}");
+    assert!(stats.p95() < 0.005, "{} m", stats.p95());
+}

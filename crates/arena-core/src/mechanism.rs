@@ -32,11 +32,48 @@ pub struct RigJoint {
     pub speed: f32,
     pub return_speed: f32,
     pub force: f32,
+    /// Mass that the joint turns, and how far it sits from the anchor across the hinge.
+    /// Zero until the robot is built.
+    pub load: [f32; 2],
     pub burst_force: f32,
     pub electricity: f32,
     pub air: f32,
     pub start: f32,
     pub stop: f32,
+}
+impl RigJoint {
+    /// Speed and torque that a native motor makes of its `power` and `load` (0x480510).
+    pub fn rating(&self) -> [f32; 2] {
+        let [mass, offset] = self.load;
+        let slow = 2. * self.force / (mass * (1. + offset));
+        let lever = mass * (1. - offset);
+        let torque = 75. * self.force;
+        [
+            self.speed * slow.min(1.),
+            if lever > 0. {
+                torque.min(25. * lever)
+            } else {
+                torque
+            },
+        ]
+    }
+    /// What a native spin motor aims at, in whole radians per second, or nothing if it is off.
+    pub fn spin_target(&self, drive: f32) -> Option<f32> {
+        let percent = (drive * 100.).round();
+        // The factor is the `f32` 0.01, a little less than 0.01, but the product has more
+        // precision (0x4814ca). A full command at 18 therefore asks for 17.
+        let speed = f64::from(percent) * f64::from(0.01_f32) * f64::from(self.rating()[0]);
+        (percent != 0.).then_some(speed.trunc() as f32)
+    }
+}
+/// A hinge as its motor sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct Hinge {
+    /// Between -π and π.
+    pub angle: f32,
+    pub speed: f32,
+    /// Moment of inertia of both bodies against each other, about the axis.
+    pub inertia: f32,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Rig {
@@ -282,12 +319,41 @@ impl Controls {
 }
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct ActuatorState {
+    /// For a spin motor: the angle it chases, which can be up to two turns ahead.
     pub position: f32,
     pub burst_time: f32,
     pub initialized: bool,
+    /// For a spin motor: the next step is the second half of a native one.
     pub returning: bool,
 }
 impl ActuatorState {
+    /// Angular impulse of a native hinge motor for this step (0x535d06). It does not hold a
+    /// speed. It chases an angle that runs ahead at `target`, and what its torque cannot
+    /// reach in time is taken off that angle. So a heavy weapon settles below `target`.
+    /// The original has no `fastest`. It counts like a lack of torque.
+    ///
+    /// The original does this 60 times a second. Our steps are half as long, so every
+    /// second one does nothing.
+    pub fn chase(&mut self, target: f32, torque: f32, fastest: f32, hinge: Hinge) -> f32 {
+        const DT: f32 = 1. / 60.;
+        use std::f32::consts::{PI, TAU};
+        self.returning = !self.returning;
+        if !self.returning {
+            return 0.;
+        }
+        let mut error = self.position - hinge.angle;
+        // Only one turn at most, as in the original.
+        if error > PI {
+            error -= TAU;
+        } else if error < -PI {
+            error += TAU;
+        }
+        let impulse = hinge.inertia * (0.8 * error / DT - hinge.speed);
+        let room = (fastest - hinge.speed * impulse.signum()).max(0.) * hinge.inertia;
+        let reached = ((torque * DT).min(room) / impulse.abs().max(1e-6)).min(1.);
+        self.position += target * DT - (1. - reached) * error;
+        impulse * reached
+    }
     /// Target position, target velocity, activity. Burst returns without another key press.
     pub fn step(
         &mut self,
@@ -446,12 +512,143 @@ mod actuator_tests {
             speed: 1.0,
             return_speed: 1.0,
             force: 20.0,
+            load: [0.; 2],
             burst_force: 80.0,
             electricity: 0.0,
             air: 10.0,
             start: 0.0,
             stop: 1.0,
         }
+    }
+    fn motor(power: [f32; 2], load: [f32; 2]) -> RigJoint {
+        RigJoint {
+            speed: power[0],
+            force: power[1],
+            load,
+            ..joint(ActuatorKind::Spin)
+        }
+    }
+    #[test]
+    fn a_motor_is_rated_by_what_it_turns_as_in_the_running_original() {
+        // Read from the game's memory: the weapons of Ripblade, Berserker, REVENGE, Tornado
+        // and Backyard Ripper, a wheel of Forkie, and Forkie's fork, which sits off its hinge.
+        for (power, load, speed, torque) in [
+            ([36., 24.], [53., 0.], 32.6, 1325.),
+            ([36., 24.], [72., 0.], 24., 1800.),
+            ([36., 24.], [30., 0.], 36., 750.),
+            ([36., 48.], [125., 0.], 27.6, 3125.),
+            ([36., 24.], [97., 0.], 17.8, 1800.),
+            ([18., 14.], [27., 0.], 18., 675.),
+            ([3., 26.], [45., 0.3888], 2.496, 687.6),
+        ] {
+            let rating = motor(power, load).rating();
+            assert!((rating[0] - speed).abs() < 0.05, "{load:?}: {rating:?}");
+            assert!((rating[1] - torque).abs() < 1., "{load:?}: {rating:?}");
+        }
+    }
+    #[test]
+    fn a_spin_motor_aims_at_whole_radians_per_second() {
+        let berserker = motor([36., 24.], [72., 0.]);
+        assert_eq!(berserker.spin_target(1.), Some(23.));
+        assert_eq!(berserker.spin_target(-1.), Some(-23.));
+        assert_eq!(berserker.spin_target(0.5), Some(11.));
+        // Off is not the same as a target of zero, which would brake.
+        assert_eq!(berserker.spin_target(0.), None);
+        assert_eq!(berserker.spin_target(0.02), Some(0.));
+    }
+    #[test]
+    fn a_spin_motor_makes_up_most_of_its_lag_in_one_step() {
+        use std::f32::consts::TAU;
+        // 0.1 rad behind, also where the angle jumps from π to -π: 0.8 × 0.1 rad in 1/60 s.
+        for (goal, angle) in [(1.1, 1.), (3.2, 3.1), (3.2, 3.2 - 0.1 - TAU)] {
+            for side in [1., -1.] {
+                let mut state = ActuatorState {
+                    position: goal * side,
+                    ..Default::default()
+                };
+                let hinge = Hinge {
+                    angle: angle * side,
+                    speed: side,
+                    inertia: 2.,
+                };
+                let impulse = state.chase(0., 1e6, 90., hinge) * side;
+                assert!((impulse - 2. * (4.8 - 1.)).abs() < 0.001, "{impulse}");
+            }
+        }
+    }
+    /// Speed of a weapon alone on a fixed axle after each step of `seconds`.
+    fn spin_up(target: f32, torque: f32, inertia: f32, seconds: f32) -> Vec<f32> {
+        use std::f32::consts::{PI, TAU};
+        let mut state = ActuatorState::default();
+        let mut hinge = Hinge {
+            angle: 0.,
+            speed: 0.,
+            inertia,
+        };
+        (0..(seconds * 120.) as usize)
+            .map(|_| {
+                hinge.speed += state.chase(target, torque, 90., hinge) / inertia;
+                hinge.angle = (hinge.angle + hinge.speed / 120. + PI).rem_euclid(TAU) - PI;
+                hinge.speed
+            })
+            .collect()
+    }
+    #[test]
+    fn heavy_weapons_settle_below_the_speed_they_aim_at() {
+        // Target, torque and spin-up (torque / inertia) of the running original, and the share
+        // of the target that its weapon keeps: Ripblade, Berserker, REVENGE, Tornado, Coal Miner.
+        for (target, torque, spin_up_rate, share) in [
+            (32., 1325., 75., 0.55),
+            (23., 1800., 36., 0.59),
+            (36., 750., 180., 0.60),
+            (27., 3125., 36., 0.55),
+            (11., 1050., 600., 0.99),
+        ] {
+            for direction in [1., -1.] {
+                let speeds = spin_up(direction * target, torque, torque / spin_up_rate, 12.);
+                let settled = &speeds[600..];
+                let mean = settled.iter().sum::<f32>() / settled.len() as f32;
+                let kept = mean / (direction * target);
+                assert!(
+                    (kept - share).abs() < 0.07,
+                    "{target}: {kept:.2}, not {share}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn a_bare_shaft_comes_back_from_the_speed_limit() {
+        // One kick of this motor is worth 800 rad/s.
+        let speeds = spin_up(36., 25., 0.0005, 6.);
+        let average = speeds.iter().sum::<f32>() / speeds.len() as f32;
+        assert!(speeds.iter().all(|speed| speed.abs() < 90.1));
+        assert!((average - 36.).abs() < 6., "{average}");
+    }
+    #[test]
+    fn a_very_fast_motor_holds_the_speed_limit() {
+        // Fans made such motors: Hypno-Disc wants 370 rad/s. 377 would be a whole turn a step.
+        for target in [250., 370., 377., -250., -370., -377.] {
+            let speeds = spin_up(target, 1974., 10., 6.);
+            let holds = |v: &f32| (80. ..90.1).contains(&(v * target.signum()));
+            assert!(speeds[360..].iter().all(holds), "{target}");
+        }
+    }
+    #[test]
+    fn a_spin_motor_gives_no_more_than_its_torque() {
+        let mut state = ActuatorState::default();
+        let still = Hinge {
+            angle: 0.,
+            speed: 0.,
+            inertia: 1000.,
+        };
+        let mut total = 0.;
+        for _ in 0..120 {
+            let impulse = state.chase(30., 500., 90., still);
+            assert!(impulse.abs() <= 500. / 60. + 0.001);
+            total += impulse;
+        }
+        // Blocked for a second, it pushes with nearly all of its torque all the time.
+        assert!((450. ..=500.).contains(&total), "{total}");
     }
     #[test]
     fn servo_range_and_burst_feedback_return_without_retrigger() {

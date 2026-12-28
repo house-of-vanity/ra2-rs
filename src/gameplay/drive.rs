@@ -2,11 +2,21 @@
 use super::*;
 #[derive(Component)]
 pub(crate) struct Motor(pub usize);
+type Pose = (
+    &'static Transform,
+    &'static Velocity,
+    &'static ReadWorldMassProperties,
+);
+/// A limit of Rapier, not of the original, which has none. Rapier turns a body by at
+/// most π/4 per step, 94 rad/s here. The rest is room for the robot's own turns.
+const MAX_SPIN: f32 = 90.;
+/// Lets a motor reach the speed it is given within one step, if its torque allows.
+const RIGID: f32 = 1e5;
 pub(crate) fn motors(
     mut host: ResMut<crate::garage::Garage>,
     mut battle: Option<ResMut<crate::battle::Session>>,
     mut joints: Query<(Entity, &Motor, &mut ImpulseJoint)>,
-    poses: Query<&Transform, With<RobotBody>>,
+    poses: Query<Pose, With<RobotBody>>,
 ) {
     let client = battle.as_ref().is_some_and(|s| s.network && !s.authority);
     for garage in instances_mut(&mut host, battle.as_deref_mut())
@@ -18,7 +28,7 @@ pub(crate) fn motors(
 pub(crate) fn motors_for(
     garage: &mut RobotInstance,
     joints: &mut Query<(Entity, &Motor, &mut ImpulseJoint)>,
-    poses: &Query<&Transform, With<RobotBody>>,
+    poses: &Query<Pose, With<RobotBody>>,
 ) {
     let RobotInstance {
         tuning,
@@ -56,15 +66,25 @@ pub(crate) fn motors_for(
     rig.pneumatic.max_rate = air_rate;
     rig.pneumatic.remaining = rig.pneumatic.remaining.min(air_capacity);
     let mut measured = vec![None; rig.joints.len()];
+    let mut hinges = vec![None; rig.joints.len()];
     for (_, Motor(i), joint) in joints.iter().filter(|(e, _, _)| bodies.contains(e)) {
         let spec = &rig.joints[*i];
         if let Ok([parent, child]) = poses.get_many([bodies[spec.parent], bodies[spec.child]]) {
-            measured[*i] = Some(joint_position(
-                parent,
-                child,
+            let position = joint_position(
+                parent.0,
+                child.0,
                 joint.data.as_ref(),
                 matches!(spec.kind, ActuatorKind::Piston | ActuatorKind::BurstPiston),
-            ));
+            );
+            measured[*i] = Some(position);
+            let axle = parent.0.rotation * joint.data.as_ref().local_basis1() * Vec3::X;
+            let inverse =
+                parent.2.effective_world_inv_inertia + child.2.effective_world_inv_inertia;
+            hinges[*i] = Some(Hinge {
+                angle: position,
+                speed: (child.1.angular - parent.1.angular).dot(axle),
+                inertia: axle.dot(inverse * axle).max(1e-6).recip(),
+            });
         }
     }
     let board_alive = document.as_ref().is_some_and(|robot| {
@@ -152,6 +172,19 @@ pub(crate) fn motors_for(
             thrust[*i] = tyres::thrust(spec.force, drive, supply, fraction);
         }
         let data = joint.data.as_mut();
+        // A wheel is so light that it is at full speed at once, with this motor or without.
+        if spec.kind == ActuatorKind::Spin && damage.bodies[spec.child].wheels.is_empty() {
+            let drive = commands.get(spec.component).map_or(0., |c| c.drive);
+            let torque = spec.rating()[1] * supply * (0.5 + 0.5 * fraction);
+            let target = spec.spin_target(drive).filter(|_| torque > 0.);
+            let (speed, force) = target.zip(hinges[*i]).map_or((0., 0.), |(target, hinge)| {
+                let impulse = states[*i].chase(target, torque, MAX_SPIN, hinge);
+                (hinge.speed + impulse / hinge.inertia, impulse.abs() / dt)
+            });
+            data.set_motor_velocity(axis, speed, RIGID);
+            data.set_motor_max_force(axis, force);
+            continue;
+        }
         let burst = matches!(spec.kind, ActuatorKind::Burst | ActuatorKind::BurstPiston);
         if burst {
             let target = position.unwrap_or(spec.start);
@@ -226,6 +259,155 @@ pub(crate) fn joint_position(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::garage::Garage;
+    use arena_core::{JointKind, health::PartHealth, robot::RobotComponent};
+
+    /// Speed of an upright disc on a hull that cannot move, 60 times a second, with its motor
+    /// at full power and `energy` in the battery.
+    fn disc(power: [f32; 2], mass: f32, inertia: f32, energy: f32, wheel: bool) -> Vec<f32> {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_secs_f64(crate::STEP),
+            ))
+            .insert_resource(TimestepMode::Fixed {
+                dt: crate::STEP as f32,
+                substeps: 1,
+            })
+            .add_plugins(RapierPhysicsPlugin::<NoUserData>::default().in_schedule(Update))
+            .add_systems(Update, motors.before(PhysicsSet::SyncBackend));
+        let world = app.world_mut();
+        let mut configuration = RapierConfiguration::new(1.);
+        configuration.gravity = Vec3::ZERO;
+        let context = world
+            .spawn((RapierContextSimulation::default(), configuration))
+            .id();
+        let [hull, disc] = [RigidBody::Fixed, RigidBody::Dynamic].map(|kind| {
+            world
+                .spawn((
+                    RobotBody,
+                    kind,
+                    Transform::default(),
+                    Velocity::zero(),
+                    ReadWorldMassProperties::default(),
+                    RapierContextEntityLink(context),
+                ))
+                .id()
+        });
+        let mut joint = GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+            .local_basis1(Quat::from_rotation_arc(Vec3::X, Vec3::Y))
+            .local_basis2(Quat::from_rotation_arc(Vec3::X, Vec3::Y))
+            .build();
+        joint.set_motor_model(JointAxis::AngX, MotorModel::AccelerationBased);
+        world.entity_mut(disc).insert((
+            AdditionalMassProperties::MassProperties(MassProperties {
+                mass,
+                principal_inertia: Vec3::splat(inertia),
+                ..default()
+            }),
+            Motor(0),
+            ImpulseJoint::new(hull, joint),
+        ));
+
+        let config = crate::config::GarageConfig::default();
+        let mut robot = RobotInstance::new(1, context, config);
+        let mut document = arena_core::editor::Workshop::new().robot;
+        document.components = ["Chassis", "ControlBoard", "SpinMotor", "Battery"]
+            .map(|class| RobotComponent {
+                parent: Some(0),
+                parent_mount: 0,
+                own_mount: 0,
+                mounting: default(),
+                class: class.into(),
+                definition: String::new(),
+                settings: default(),
+            })
+            .into();
+        robot.damage.health.parts = vec![PartHealth::new(100., true); 4];
+        robot.damage.supplies = vec![damage::Supply {
+            component: 3,
+            electricity: 1e6,
+            electric_rate: 400.,
+            air: 0.,
+            air_rate: 0.,
+        }];
+        robot.damage.bodies = vec![default(); 2];
+        if wheel {
+            robot.damage.bodies[1].wheels = vec![(2, 0.3)];
+        }
+        let mut rig = Rig {
+            control_board: true,
+            ..default()
+        };
+        rig.electrical.remaining = energy;
+        rig.joints = vec![RigJoint {
+            component: 2,
+            parent: 0,
+            child: 1,
+            anchor: Vec3::ZERO,
+            axis: Vec3::Y,
+            child_rotation: Quat::IDENTITY,
+            kind: ActuatorKind::Spin,
+            motion: JointKind::Hinge {
+                limited: false,
+                limits: [0.; 2],
+                friction: 0.,
+            },
+            limits: None,
+            speed: power[0],
+            return_speed: 0.,
+            force: power[1],
+            load: [mass, 0.],
+            burst_force: 0.,
+            electricity: 200.,
+            air: 0.,
+            start: 0.,
+            stop: 0.,
+        }];
+        robot.bodies = vec![hull, disc];
+        robot.states = vec![default()];
+        robot.commands = vec![default(); 4];
+        robot.commands[2].drive = 1.;
+        robot.document = Some(document);
+        robot.rig = Some(rig);
+        (robot.active, robot.running) = (true, true);
+        app.insert_resource(Garage::simulation(robot));
+        app.finish();
+        app.cleanup();
+        (0..720)
+            .map(|_| {
+                app.update();
+                app.update();
+                app.world().get::<Velocity>(disc).unwrap().angular.y
+            })
+            .collect()
+    }
+    fn settled(speeds: &[f32]) -> f32 {
+        let end = &speeds[300..];
+        end.iter().sum::<f32>() / end.len() as f32
+    }
+
+    #[test]
+    fn a_heavy_weapon_stays_well_below_the_target_of_its_motor() {
+        // Berserker's bar and Ripblade's blade on a Z-Tek motor, which would aim at 23 and 32.
+        // Inertia from how fast the original speeds them up. There they keep 59 and 55 %.
+        for (mass, inertia, target) in [(72., 50., 23.), (53., 17.7, 32.)] {
+            let share = settled(&disc([36., 24.], mass, inertia, 1e6, false)) / target;
+            assert!((0.5..0.65).contains(&share), "{share:.2}");
+        }
+        // Coal Miner's drum is easy to turn, but its 45 kg lower the target from 18 to 11.
+        let speed = settled(&disc([18., 14.], 45., 1.75, 1e6, false));
+        assert!((speed - 11.).abs() < 0.5, "{speed:.1}");
+    }
+    #[test]
+    fn a_weapon_stands_still_without_power() {
+        assert_eq!(settled(&disc([36., 24.], 72., 50., 0., false)), 0.);
+    }
+    #[test]
+    fn wheels_keep_their_own_motor() {
+        let speed = settled(&disc([36., 24.], 72., 50., 1e6, true));
+        assert!((speed - 36.).abs() < 0.5, "{speed:.1}");
+    }
     #[test]
     fn feedback_is_relative_to_the_joint_rest_frames() {
         let parent = Transform::from_rotation(Quat::from_rotation_y(0.7));

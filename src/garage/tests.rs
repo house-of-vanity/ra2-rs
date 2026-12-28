@@ -2252,3 +2252,91 @@ fn crush_hammer_contact_does_not_mirror_hp_into_the_tool() {
             .any(|n| n.source == Some(0))
     );
 }
+
+#[test]
+#[ignore = "requires local game assets"]
+fn stock_spinners_turn_their_weapons_as_fast_as_the_original() {
+    // Median speed of each weapon in the running original, alone and at full power.
+    for (path, original) in [
+        ("AI/Team14/Bot1.bot", 17.8), // Ripblade
+        ("AI/Team10/Bot0.bot", 13.9), // Berserker
+        ("AI/Team12/Bot1.bot", 21.9), // REVENGE
+        ("AI/Team13/Bot1.bot", 15.1), // Tornado
+        ("AI/Team14/Bot2.bot", 9.6),  // Backyard Ripper
+        ("AI/Team3/Bot0.bot", 17.2),  // Ninja
+        ("AI/Team4/Bot0.bot", 16.8),  // BOT-204
+        ("AI/Team4/Bot2.bot", 11.0),  // Coal Miner
+    ] {
+        let (mut app, robot) = native_garage(path);
+        app.add_systems(
+            FixedUpdate,
+            (|mut garage: ResMut<Garage>| {
+                let garage = &mut garage.instance;
+                let rig = garage.rig.as_ref().unwrap();
+                for j in rig.joints.iter().filter(|j| j.kind == ActuatorKind::Spin) {
+                    if garage.damage.bodies[j.child].wheels.is_empty() {
+                        garage.commands[j.component].drive = 1.;
+                    }
+                }
+            })
+            .before(drive::motors),
+        );
+        let mut speeds = vec![];
+        for step in 0..720 {
+            app.update();
+            let garage = app.world().resource::<Garage>();
+            let weapon = garage.rig.as_ref().unwrap().joints.iter().find(|j| {
+                j.kind == ActuatorKind::Spin && garage.damage.bodies[j.child].wheels.is_empty()
+            });
+            let weapon = weapon.unwrap_or_else(|| panic!("{} has no weapon", robot.name));
+            let [hull, weapon] = [weapon.parent, weapon.child]
+                .map(|b| app.world().get::<Velocity>(garage.bodies[b]).unwrap());
+            if step > 360 {
+                speeds.push((weapon.angular - hull.angular).length());
+            }
+        }
+        speeds.sort_by(f32::total_cmp);
+        let speed = speeds[speeds.len() / 2];
+        println!("{}: {speed:.1} rad/s, original {original}", robot.name);
+        assert!((speed - original).abs() < 1.5, "{}: {speed:.1}", robot.name);
+    }
+}
+
+#[test]
+#[ignore = "requires local game assets"]
+fn a_spin_motor_turns_faster_once_its_weapon_is_knocked_off() {
+    // Ripblade aims at 32 rad/s with its blade. The bare motor is rated 36.
+    let (mut app, robot) = native_garage("AI/Team14/Bot1.bot");
+    for _ in 0..240 {
+        app.update();
+    }
+    let weapon = |app: &App| {
+        let garage = app.world().resource::<Garage>();
+        let joints = &garage.rig.as_ref().unwrap().joints;
+        let spins = |j: &&RigJoint| {
+            j.kind == ActuatorKind::Spin && garage.damage.bodies[j.child].wheels.is_empty()
+        };
+        joints.iter().find(spins).unwrap().clone()
+    };
+    let before = weapon(&app);
+    assert_eq!(before.spin_target(1.), Some(32.));
+    assert!(before.load[0] > 50.);
+    let blade = robot
+        .components
+        .iter()
+        .position(|c| c.parent == Some(before.component))
+        .unwrap();
+    let hit = (blade, 100000., Vec3::ZERO);
+    app.world_mut()
+        .resource_mut::<Garage>()
+        .damage
+        .pending
+        .push(hit);
+    for _ in 0..4 {
+        app.update();
+    }
+    let after = weapon(&app);
+    println!("{:?} -> {:?}", before.load, after.load);
+    assert!(after.load[0] < before.load[0]);
+    assert!(after.rating()[0] > before.rating()[0]);
+}

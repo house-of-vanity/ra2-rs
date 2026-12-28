@@ -1,7 +1,10 @@
 //! Preserve each component's native mass when welding collision shapes. Scaling
 //! one uniform-density compound to the total mass erases dense ballast and gives
 //! small motor shafts the same density as large tyres/chassis volumes.
-use super::{damage::Solid, *};
+use super::{
+    damage::{BodyParts, Solid},
+    *,
+};
 use bevy_rapier3d::rapier::{dynamics::MassProperties as NativeMass, math::Pose};
 
 pub(crate) fn properties(solids: &[Solid], masses: &[(usize, f32)]) -> MassProperties {
@@ -25,6 +28,20 @@ pub(crate) fn properties(solids: &[Solid], masses: &[(usize, f32)]) -> MassPrope
         result += part;
     }
     MassProperties::from_rapier(result)
+}
+
+/// Mass of a hinge's output body and how far it sits from `anchor`, as the original
+/// measures it (0x480510): only along the direction it uses as zero angle (0x525830).
+pub(crate) fn load(joint: &RigJoint, anchor: Vec3, output: &BodyParts) -> [f32; 2] {
+    let output = properties(&output.solids, &output.masses);
+    let seed = if joint.axis.x.abs() < 0.57 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let reference = joint.axis.cross(seed).normalize_or_zero();
+    let offset = (output.local_center_of_mass - anchor).dot(reference);
+    [output.mass, offset.abs()]
 }
 
 #[cfg(test)]
