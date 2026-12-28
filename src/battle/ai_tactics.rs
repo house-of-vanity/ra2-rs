@@ -48,6 +48,10 @@ pub struct World<'a> {
     pub hazards: &'a [Hazard],
     /// Approximate robot radius, in world units.
     pub radius: f32,
+    /// It goes straight at its enemy, not around it.
+    pub engages: bool,
+    /// It only turns towards its enemy: it is not stuck and needs no way.
+    pub aims: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +156,9 @@ impl Tactics {
             }
         } else {
             self.previous = Some(me.position);
+        }
+        if world.aims {
+            self.stuck_time = 0.0;
         }
         if self.stuck_time >= 1.5 {
             self.recovery_time = 0.8;
@@ -261,7 +268,9 @@ impl Tactics {
                         safe_point(world, staging, radius).then_some((gap, axis, staging))
                     })
                     .min_by(|a, b| a.0.total_cmp(&b.0));
-                let candidate = if let Some((_, axis, staging)) = push {
+                let candidate = if world.engages {
+                    None
+                } else if let Some((_, axis, staging)) = push {
                     // Once aligned, drive straight into the enemy rather than
                     // orbiting the staging point.
                     if dot(unit(sub(me.position, enemy.position)), axis) < -0.75 {
@@ -328,7 +337,7 @@ impl Tactics {
             }
             tactic = Tactic::Avoid;
         }
-        let direction = steer(
+        let mut direction = steer(
             world,
             desired,
             if on_hill && !danger_here {
@@ -336,8 +345,19 @@ impl Tactics {
             } else {
                 None
             },
+            // What is behind its enemy is not in its way.
+            target
+                .filter(|_| world.engages && !danger_here)
+                .map_or(f32::INFINITY, |enemy| {
+                    length(sub(enemy.position, me.position))
+                }),
         );
+        if world.engages && length(direction) < 0.5 {
+            // Blocked on every side: straight on, as the original does without a way.
+            direction = desired;
+        }
         if length(desired) > 0.0
+            && !world.aims
             && dot(direction, desired) < 0.98
             && tactic != Tactic::Recover
             && tactic != Tactic::Flee
@@ -453,7 +473,7 @@ fn blocked(r: Rect, start: Point, end: Point) -> bool {
     true
 }
 
-fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>) -> Point {
+fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>, goal: f32) -> Point {
     if length(desired) < 1e-6 {
         return [0.0, 0.0];
     }
@@ -478,7 +498,8 @@ fn steer(world: &World<'_>, desired: Point, hold: Option<Rect>) -> Point {
             if hold.is_some_and(|hill| !contains(hill, add(start, scale(direction, 0.1)))) {
                 continue;
             }
-            let end = add(start, scale(direction, (radius * 2.0 + 1.0).max(2.0)));
+            let ahead = (radius * 2.0 + 1.0).max(2.0).min(goal);
+            let end = add(start, scale(direction, ahead));
             if let Some(b) = world.bounds {
                 let inner = expand(b, -radius);
                 if !finite(inner.min)
@@ -549,6 +570,8 @@ mod tests {
             obstacles,
             hazards,
             radius: 0.25,
+            engages: false,
+            aims: false,
         }
     }
     #[test]
@@ -656,6 +679,42 @@ mod tests {
         let d = Tactics::new(0).decide(&world(behind, &enemies, &[], &[]), 0.1);
         assert_eq!(d.tactic, Tactic::Attack);
         assert!(d.direction[0] > 0.99);
+    }
+    #[test]
+    fn a_robot_that_engages_goes_straight_and_waits_while_it_aims() {
+        let me = robot(0, 0, 0.0, 0.0);
+        let mut enemy = robot(1, 1, 3.0, 0.0);
+        enemy.forward = [0.0, 1.0];
+        let robots = [me, enemy];
+        let wall = |x: f32, z: f32| Rect {
+            min: [x - 1.0, z - 1.0],
+            max: [x + 1.0, z + 1.0],
+        };
+        let walls = [
+            wall(2.0, 0.0),
+            wall(-2.0, 0.0),
+            wall(0.0, 2.0),
+            wall(0.0, -2.0),
+        ];
+        let decide = |engages, obstacles| {
+            let mut world = world(me, &robots, obstacles, &[]);
+            world.engages = engages;
+            Tactics::new(1).decide(&world, 0.1)
+        };
+        assert_eq!(decide(false, &[]).tactic, Tactic::Flank);
+        assert_eq!(decide(true, &[]).tactic, Tactic::Attack);
+        // Blocked on every side it must not stand there for good.
+        for obstacles in [&[][..], &walls] {
+            assert_eq!(decide(true, obstacles).direction, [1.0, 0.0]);
+        }
+        // Aiming at an enemy without a move is not being stuck.
+        for aims in [false, true] {
+            let mut tactics = Tactics::new(1);
+            let mut world = world(me, &robots, &[], &[]);
+            (world.engages, world.aims) = (true, aims);
+            let recovers = (0..30).any(|_| tactics.decide(&world, 0.1).tactic == Tactic::Recover);
+            assert_eq!(recovers, !aims);
+        }
     }
     #[test]
     fn relative_damage_changes_tactic_and_expires() {

@@ -1,7 +1,10 @@
 //! Original Exhibition workflow. Rules and articulated robots live in reusable modules.
 mod ai;
+mod ai_charge;
 pub(crate) mod ai_controls;
+mod ai_engage;
 mod ai_obstacles;
+mod ai_righting;
 mod ai_tactics;
 #[cfg(test)]
 mod ai_tests;
