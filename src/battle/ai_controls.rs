@@ -463,6 +463,7 @@ mod tests {
             speed: 1.0,
             return_speed: 1.0,
             force: 1.0,
+            load: [0.; 2],
             burst_force: 1.0,
             electricity: 0.0,
             air: 0.0,
@@ -904,7 +905,8 @@ mod tests {
             let mut ai = AiControls::new(analysis);
             let start = *app.world().get::<Transform>(body).unwrap();
             let mut shots = 0;
-            for _ in 0..240 {
+            // Longer, and Sentinel meets the wall of the garage before it steers.
+            for _ in 0..120 {
                 let samples = ai.samples(Intent {
                     forward: 1.0,
                     turn: 0.0,
@@ -925,7 +927,8 @@ mod tests {
             );
             if path == "AI/Team0/Bot2.bot" {
                 let before = *app.world().get::<Transform>(body).unwrap();
-                for _ in 0..240 {
+                // Two seconds would be more than half a turn, which looks like the other way.
+                for _ in 0..60 {
                     let samples = ai.samples(Intent {
                         forward: 0.7,
                         turn: 1.0,
