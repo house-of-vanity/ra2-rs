@@ -146,6 +146,7 @@ pub(crate) fn robot(
                         treads.0.push(tyres::Tread {
                             component: i,
                             ground: default(),
+                            arm: Vec3::ZERO,
                             ground_reach,
                             center: (inverse * assembly.parts[i].transform)
                                 .transform_point3(center),
@@ -352,6 +353,15 @@ pub(crate) fn robot(
         } else {
             ColliderMassProperties::MassProperties(parts.weigh(|_| true))
         };
+        if let Some(hull) = garage.damage.bodies.first() {
+            let to_hull = rest[0].inverse() * rest[body_index];
+            for tread in &mut treads.0 {
+                let wheel = parts.weigh(|component| component == tread.component);
+                let mounted = hull.weigh(|component| component < tread.component);
+                tread.arm = to_hull.transform_point3(wheel.local_center_of_mass)
+                    - mounted.local_center_of_mass;
+            }
+        }
         let entity = commands
             .spawn((
                 Name::new(body.name.clone()),

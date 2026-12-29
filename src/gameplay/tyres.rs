@@ -20,6 +20,10 @@ pub(crate) struct Tread {
     pub component: usize,
     pub axle: Vec3,
     pub center: Vec3,
+    /// Where the wheel pushes the chassis, from its centre of mass. The original works it out once,
+    /// when the wheel is mounted, and counts only the parts that were there before (4dc052). It
+    /// stays the same when parts come off.
+    pub arm: Vec3,
     pub ground_reach: f32,
     pub grip: f32,
     pub resistance: f32,
@@ -79,25 +83,32 @@ pub(crate) fn thrust(force: f32, drive: f32, supply: f32, health: f32) -> f32 {
 /// The chassis body. Its mass alone sets drag and grip, not the mass of the whole robot.
 struct Chassis {
     up: Vec3,
-    centre: Vec3,
     velocity: Velocity,
     mass: f32,
     inverse_inertia: Mat3,
 }
 /// A wheel on the ground.
 struct Wheel {
-    at: Vec3,
+    /// From the chassis's centre of mass.
+    arm: Vec3,
     axle: Vec3,
     ground: Vec3,
     push: f32,
     resistance: f32,
 }
 
-/// What the original does to a chassis in one step (4856f0). `total` counts all its wheels.
+/// How many wheels a robot was built with. The original shares the weight of the chassis among all
+/// of them. A wheel that comes off keeps its record, and with it its share.
+pub(crate) fn mounted(bodies: &[Entity], tyres: &Query<&mut Tyres>) -> usize {
+    let tyres = bodies.iter().filter_map(|body| tyres.get(*body).ok());
+    tyres.map(|tyres| tyres.0.len()).sum()
+}
+
+/// What the original does to a chassis in one step (4856f0). `total` counts all its wheels, see
+/// [`mounted`].
 fn pass(chassis: &Chassis, wheels: &[Wheel], total: usize, gravity: f32) -> ExternalImpulse {
     let Chassis {
         up,
-        centre,
         velocity: Velocity { linear, angular },
         mass,
         inverse_inertia,
@@ -109,19 +120,18 @@ fn pass(chassis: &Chassis, wheels: &[Wheel], total: usize, gravity: f32) -> Exte
     let mut turn = 0.;
     for wheel in wheels {
         let forward = wheel.axle.cross(wheel.ground).normalize_or_zero();
-        let arm = wheel.at - centre;
-        let slip = linear + angular.cross(arm);
+        let slip = linear + angular.cross(wheel.arm);
         let push = forward * wheel.push;
         // Rolling resistance (6f3de8).
         force += push - forward * (0.5 * share * slip.dot(forward));
-        turn += arm.cross(push).dot(up);
+        turn += wheel.arm.cross(push).dot(up);
         // Sideways grip takes the chassis's own sideways speed, so a robot that turns
         // on the spot meets no resistance (485a06 to 485b9f).
         let sideways = linear.dot(wheel.axle).abs() * slip.dot(wheel.axle).signum();
         result += ExternalImpulse::at_point(
             wheel.axle * (-sideways * wheel.resistance * share * PASS),
-            wheel.at,
-            centre,
+            wheel.arm,
+            Vec3::ZERO,
         );
     }
     // Air drag (6f3dec), a tenth of it off the ground, and a push down that grows with speed.
@@ -206,6 +216,10 @@ pub(crate) fn contacts(
         if properties.effective_inv_mass.x <= 0. {
             continue;
         }
+        let mounted = mounted(&garage.bodies, &tyres);
+        if mounted == 0 {
+            continue;
+        }
         // Each wheel as its body and its place among that body's treads.
         let mut treads = vec![];
         for (&entity, parts) in garage.bodies.iter().zip(&garage.damage.bodies) {
@@ -219,9 +233,6 @@ pub(crate) fn contacts(
                     treads.push((entity, index));
                 }
             }
-        }
-        if treads.is_empty() {
-            continue;
         }
 
         // Contact geometry survives solver contact clustering. It also provides
@@ -314,18 +325,16 @@ pub(crate) fn contacts(
             else {
                 continue;
             };
-            let (Ok(joint), Ok((pose, _, _)), Ok((parent, _, _))) = (
-                joints.get(*entity),
-                bodies.get(*entity),
-                bodies.get(garage.bodies[spec.parent]),
-            ) else {
+            let (Ok(joint), Ok((parent, _, _))) =
+                (joints.get(*entity), bodies.get(garage.bodies[spec.parent]))
+            else {
                 continue;
             };
             // Authored tyre and axle axes can differ slightly. Rotating that error with
             // the tyre would make the push precess once per wheel revolution.
             let axle = parent.rotation * joint.data.as_ref().local_basis1() * Vec3::X;
             wheels.push(Wheel {
-                at: pose.transform_point(tread.center),
+                arm: chassis.rotation * tread.arm,
                 axle,
                 ground,
                 push: garage.thrust.get(index).copied().unwrap_or(0.) * tread.grip,
@@ -343,12 +352,11 @@ pub(crate) fn contacts(
         let gravity = configuration.gravity.length();
         let chassis = Chassis {
             up: chassis.rotation * Vec3::Y,
-            centre: properties.center_of_mass,
             velocity,
             mass: 1. / properties.effective_inv_mass.x,
             inverse_inertia: properties.effective_world_inv_inertia,
         };
-        let mut impulse = pass(&chassis, &wheels, treads.len(), gravity);
+        let mut impulse = pass(&chassis, &wheels, mounted, gravity);
         if standing {
             impulse += steady(&velocity, &garage.damage.connected_properties(), gravity);
         }
@@ -369,7 +377,6 @@ mod tests {
     fn chassis(linear: Vec3, angular: Vec3) -> Chassis {
         Chassis {
             up: Vec3::Y,
-            centre: Vec3::ZERO,
             velocity: Velocity { linear, angular },
             mass: MASS,
             inverse_inertia: Mat3::from_diagonal(Vec3::splat(1. / 50.)),
@@ -378,7 +385,7 @@ mod tests {
     /// Wheels on both sides at x = 0.5 and -0.5, with a push each. Forward is -Z.
     fn wheels(right: f32, left: f32) -> [Wheel; 2] {
         [(0.5, right), (-0.5, left)].map(|(x, push)| Wheel {
-            at: Vec3::X * x,
+            arm: Vec3::X * x,
             axle: Vec3::NEG_X,
             ground: Vec3::Y,
             push,
@@ -488,7 +495,7 @@ mod tests {
         let upright = pass(&over, &wheels(2520., -2520.), 2, 12.).torque_impulse.y;
         over.up = Vec3::NEG_Y;
         let flipped = wheels(2520., -2520.).map(|w| Wheel {
-            at: w.at * Vec3::new(-1., 1., 1.),
+            arm: w.arm * Vec3::new(-1., 1., 1.),
             axle: -w.axle,
             ..w
         });

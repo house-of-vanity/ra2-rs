@@ -1054,6 +1054,163 @@ fn chassis_weigh_as_in_the_original() {
     }
 }
 
+/// Where the wheels push the chassis, read from the original's memory. Its z points backwards.
+/// Forkie, BEAR and Razor carry wheels that were mounted before the last parts of the chassis.
+#[test]
+#[ignore = "requires a local RA2 installation"]
+fn wheels_push_where_the_original_mounted_them() {
+    let robots: &[(&str, &[[f32; 3]])] = &[
+        (
+            "Teams/Team0/Bot0.bot",
+            &[
+                [0.872, -0.085, -0.577],
+                [0.919, -0.085, 0.519],
+                [-0.874, -0.085, -0.573],
+                [-0.893, -0.085, 0.523],
+            ],
+        ),
+        (
+            "Teams/Team0/Bot3.bot",
+            &[
+                [0.448, -0.253, 0.109],
+                [0.426, -0.250, -0.329],
+                [-0.473, -0.242, -0.373],
+                [-0.464, -0.242, 0.087],
+            ],
+        ),
+        (
+            "AI/Team2/Bot2.bot",
+            &[
+                [1.062, -0.127, -0.563],
+                [-1.070, -0.127, -0.564],
+                [1.334, -0.118, 0.225],
+                [-1.365, -0.118, 0.213],
+            ],
+        ),
+        (
+            "AI/Team4/Bot2.bot",
+            &[
+                [-0.664, -0.024, 0.416],
+                [0.675, -0.022, 0.380],
+                [-0.647, -0.020, -0.484],
+                [0.683, -0.019, -0.436],
+            ],
+        ),
+        (
+            "AI/Team12/Bot1.bot",
+            &[
+                [-0.682, -0.215, -0.717],
+                [-0.683, -0.215, 0.129],
+                [0.679, -0.215, -0.718],
+                [0.678, -0.215, 0.119],
+            ],
+        ),
+        (
+            "AI/Team3/Bot0.bot",
+            &[[0.867, -0.123, -0.033], [-0.839, -0.123, -0.029]],
+        ),
+        (
+            "AI/Team10/Bot1.bot",
+            &[
+                [0.771, -0.164, -0.551],
+                [0.735, -0.159, 0.558],
+                [-0.775, -0.148, 0.565],
+                [-0.786, -0.148, -0.561],
+            ],
+        ),
+    ];
+    for &(path, original) in robots {
+        let (mut app, robot) = native_garage(path);
+        app.update();
+        let garage = app.world().resource::<Garage>();
+        let tyres = garage
+            .bodies
+            .iter()
+            .filter_map(|e| app.world().get::<tyres::Tyres>(*e));
+        let mut treads: Vec<_> = tyres.flat_map(|tyres| &tyres.0).collect();
+        treads.sort_by_key(|tread| tread.component);
+        assert_eq!(treads.len(), original.len());
+        for (tread, original) in treads.iter().zip(original) {
+            let original = Vec3::from(*original) * Vec3::new(1., 1., -1.);
+            let apart = tread.arm.distance(original);
+            println!(
+                "{}: {:.4}, {:.1} mm off",
+                robot.name,
+                tread.arm,
+                1000. * apart
+            );
+            // BEAR's steering unit shares its weight among its bodies by volume here.
+            let limit = if robot.name == "BEAR" { 0.006 } else { 0.002 };
+            assert!(apart < limit, "{}: {apart}", robot.name);
+        }
+        if path == "Teams/Team0/Bot0.bot" {
+            // At full throttle its four pushes nearly cancel out, so the original damps its turn.
+            let turn = 2520. * treads.iter().map(|tread| tread.arm.x).sum::<f32>();
+            assert!((turn.abs() - 59.).abs() < 5., "{turn} N m");
+        }
+    }
+}
+
+/// The points that wheels push at have to turn with the chassis.
+#[test]
+#[ignore = "requires a local RA2 installation"]
+fn a_robot_turns_on_the_spot_whichever_way_it_faces() {
+    for degrees in [0_f32, 90., 180.] {
+        let (mut app, robot) = native_garage("Teams/Team0/Bot0.bot");
+        app.update();
+        let bodies = app.world().resource::<Garage>().bodies.clone();
+        let hull = app.world().get::<Transform>(bodies[0]).unwrap().translation;
+        for body in &bodies {
+            let mut pose = app.world_mut().get_mut::<Transform>(*body).unwrap();
+            pose.rotate_around(hull, Quat::from_rotation_y(degrees.to_radians()));
+        }
+        for _ in 0..240 {
+            app.update();
+        }
+        press_native_keys(&mut app, &robot, &[30]);
+        for _ in 0..60 {
+            app.update();
+        }
+        let spin = app.world().get::<Velocity>(bodies[0]).unwrap().angular.y;
+        println!("facing {degrees}: {spin:.2} rad/s");
+        assert!(spin > 5.5, "{spin}");
+    }
+}
+
+#[test]
+#[ignore = "requires native robot parts"]
+fn a_robot_that_lost_every_wheel_still_meets_the_air() {
+    let (mut app, robot) = native_garage("Teams/Team0/Bot0.bot");
+    for _ in 0..240 {
+        app.update();
+    }
+    for (component, _) in (robot.components.iter().enumerate()).filter(|(_, c)| c.class == "Wheel")
+    {
+        let mut garage = app.world_mut().resource_mut::<Garage>();
+        garage.damage.pending.push((component, 100000., Vec3::ZERO));
+    }
+    for _ in 0..10 {
+        app.update();
+    }
+    let garage = app.world().resource::<Garage>();
+    assert_eq!(garage.damage.fragments.len(), 4);
+    let (context, bodies) = (garage.context, garage.bodies.clone());
+    let mut physics = app.world_mut().get_mut::<RapierConfiguration>(context);
+    physics.as_mut().unwrap().gravity = Vec3::ZERO;
+    for body in &bodies {
+        let mut body = app.world_mut().entity_mut(*body);
+        body.get_mut::<Transform>().unwrap().translation.y += 3.;
+        *body.get_mut::<Velocity>().unwrap() = Velocity::linear(Vec3::X * 4.);
+    }
+    for _ in 0..120 {
+        app.update();
+    }
+    // A tenth of the chassis's drag on the ground. Without it, 3.9 m/s would be left.
+    let speed = app.world().get::<Velocity>(bodies[0]).unwrap().linear.x;
+    println!("{speed:.2} m/s after 1 s");
+    assert!((3.4..3.7).contains(&speed), "{speed}");
+}
+
 #[test]
 #[ignore = "requires native robot parts"]
 fn garage_destroyed_wheel_detaches_once_without_mutating_blueprint() {
@@ -1100,6 +1257,14 @@ fn garage_destroyed_wheel_detaches_once_without_mutating_blueprint() {
             Some(&RigidBody::Dynamic)
         );
         assert!(app.world().get::<Collider>(fragment).is_some());
+        // The wheel that came off still takes its share of the weight.
+        use bevy::ecs::system::RunSystemOnce;
+        let count = |garage: Res<Garage>, tyres: Query<&mut tyres::Tyres>| {
+            tyres::mounted(&garage.bodies, &tyres)
+        };
+        let mounted = app.world_mut().run_system_once(count).unwrap();
+        let wheels = robot.components.iter().filter(|c| c.class == "Wheel");
+        assert_eq!(mounted, wheels.count());
         let mass_after = mass(&app);
         println!("Detached wheel {wheel}; mass before {mass_before:.3} after {mass_after:.3}");
         assert!((mass_before - mass_after).abs() < 0.1);
