@@ -265,6 +265,22 @@ pub(crate) fn robot(
                     shapes.push((translation, rotation, collider));
                 }
             }
+            if robot.components[i].class == "Wheel" && rig.objects[i].contains(&body_index) {
+                // The original weighs a wheel's ground sensor too.
+                let place = inverse * assembly.parts[i].transform;
+                for sensor in asset.model.all_bodies() {
+                    let object = (asset.model.object(&sensor.proxy))
+                        .or_else(|| asset.model.object(&sensor.name));
+                    if let Some(object) = object.filter(|_| sensor.disabled) {
+                        let points: Vec<_> = object
+                            .positions()
+                            .map(|p| place.transform_point3(p))
+                            .collect();
+                        let mass = super::mass::hull(&points, sensor.mass);
+                        parts.sensors.extend(mass.map(|mass| (i, mass)));
+                    }
+                }
+            }
             if model.objects.iter().any(|o| o.visible) {
                 visual_models.push((i, model));
             }
@@ -321,10 +337,7 @@ pub(crate) fn robot(
                 ..default()
             })
         } else {
-            ColliderMassProperties::MassProperties(super::mass::properties(
-                &parts.solids,
-                &parts.masses,
-            ))
+            ColliderMassProperties::MassProperties(parts.weigh(|_| true))
         };
         let entity = commands
             .spawn((

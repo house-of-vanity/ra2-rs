@@ -328,32 +328,36 @@ fn native_prediction_replay_is_resource_safe_and_phase_reset_drops_old_fire() {
 #[test]
 #[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
 fn native_prediction_replays_a_wall_with_the_wheels_of_the_confirmed_step() {
-    let (source, initial) = source("C.R.U.S.H");
-    let mut host = Scene::new(source.clone()).unwrap();
-    host.restore(&initial).unwrap();
-    let mut p = Prediction::default();
-    let mut stats = Stats::default();
-    p.confirm(Some(source), &initial, 0, &mut stats).unwrap();
-    let mut frames = VecDeque::new();
-    // Full throttle into the garage wall. Frames arrive 24 steps late.
-    for step in 1..=480 {
-        let document = host.robot().document.as_ref().unwrap();
-        let keys = document.controllers.iter().flat_map(|c| &c.keys);
-        let forward = |key: &Vec<i32>| key.get(key.len().saturating_sub(2)) == Some(&17);
-        let levels = keys.map(|key| if forward(key) { 255 } else { 0 });
-        p.advance(levels.collect(), &mut stats);
-        host.step(p.pending.back().unwrap());
-        if step % 4 == 0 {
-            frames.push_back(frame(&host, step, step));
+    // With the wheels' memory of a later step these were 0.015 and 0.004 m.
+    for name in ["C.R.U.S.H", "SCOUT"] {
+        let (source, initial) = source(name);
+        let mut host = Scene::new(source.clone()).unwrap();
+        host.restore(&initial).unwrap();
+        host.set_grounds(&vec![]);
+        let mut p = Prediction::default();
+        let mut stats = Stats::default();
+        p.confirm(Some(source), &initial, 0, &mut stats).unwrap();
+        let mut frames = VecDeque::new();
+        // Full throttle into the garage wall. Frames arrive 24 steps late.
+        for step in 1..=480 {
+            let document = host.robot().document.as_ref().unwrap();
+            let keys = document.controllers.iter().flat_map(|c| &c.keys);
+            let forward = |key: &Vec<i32>| key.get(key.len().saturating_sub(2)) == Some(&17);
+            let levels = keys.map(|key| if forward(key) { 255 } else { 0 });
+            p.advance(levels.collect(), &mut stats);
+            host.step(p.pending.back().unwrap());
+            if step % 4 == 0 {
+                frames.push_back(frame(&host, step, step));
+            }
+            if frames.len() > 6 {
+                let late = frames.pop_front().unwrap();
+                p.confirm(None, &late, 0, &mut stats).unwrap();
+            }
         }
-        if frames.len() > 6 {
-            let late = frames.pop_front().unwrap();
-            p.confirm(None, &late, 0, &mut stats).unwrap();
-        }
+        let p95 = stats.p95();
+        println!("{name}: p95 {p95:.5} m, largest {:.4} m", stats.maximum);
+        assert!(p95 < 0.003, "{name}: {p95} m");
     }
-    println!("p95 {:.4} m, largest {:.4} m", stats.p95(), stats.maximum);
-    // With the wheels' memory of a later step this was 0.008 m.
-    assert!(stats.p95() < 0.005, "{} m", stats.p95());
 }
 
 #[test]

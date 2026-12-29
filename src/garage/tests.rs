@@ -1023,6 +1023,19 @@ fn garage_wall_impacts_damage_hp_but_resting_contacts_do_not() {
 #[test]
 #[ignore = "requires native robot parts"]
 fn garage_destroyed_wheel_detaches_once_without_mutating_blueprint() {
+    let mass = |app: &App| {
+        let g = app.world().resource::<Garage>();
+        let parts = g.bodies.iter().chain(&g.damage.fragments);
+        parts
+            .filter(|e| app.world().get::<Collider>(**e).is_some())
+            .filter_map(|e| app.world().get::<ColliderMassProperties>(*e))
+            .map(|m| match m {
+                ColliderMassProperties::Mass(m) => *m,
+                ColliderMassProperties::MassProperties(m) => m.mass,
+                _ => 0.,
+            })
+            .sum::<f32>()
+    };
     for path in ["Teams/Team0/Bot0.bot", "AI/Team0/Bot2.bot"] {
         let (mut app, robot) = native_garage(path);
         for _ in 0..240 {
@@ -1034,16 +1047,7 @@ fn garage_destroyed_wheel_detaches_once_without_mutating_blueprint() {
             .position(|c| c.class == "Wheel")
             .unwrap();
         let saved = ra2_formats::bot::encode(&robot).unwrap();
-        let mass_before = app
-            .world()
-            .resource::<Garage>()
-            .rig
-            .as_ref()
-            .unwrap()
-            .bodies
-            .iter()
-            .map(|b| b.mass)
-            .sum::<f32>();
+        let mass_before = mass(&app);
         app.world_mut()
             .resource_mut::<Garage>()
             .damage
@@ -1062,18 +1066,7 @@ fn garage_destroyed_wheel_detaches_once_without_mutating_blueprint() {
             Some(&RigidBody::Dynamic)
         );
         assert!(app.world().get::<Collider>(fragment).is_some());
-        let mass_after = g
-            .bodies
-            .iter()
-            .chain(&g.damage.fragments)
-            .filter(|e| app.world().get::<Collider>(**e).is_some())
-            .filter_map(|e| app.world().get::<ColliderMassProperties>(*e))
-            .map(|m| match m {
-                ColliderMassProperties::Mass(m) => *m,
-                ColliderMassProperties::MassProperties(m) => m.mass,
-                _ => 0.,
-            })
-            .sum::<f32>();
+        let mass_after = mass(&app);
         println!("Detached wheel {wheel}; mass before {mass_before:.3} after {mass_after:.3}");
         assert!((mass_before - mass_after).abs() < 0.1);
         assert_eq!(
@@ -1595,7 +1588,8 @@ fn native_stationary_and_driving_turns() {
                 let body = app.world().resource::<Garage>().bodies[0];
                 if moving {
                     press_native_keys(&mut app, &robot, &[17]);
-                    for _ in 0..240 {
+                    // 1.1 s, as in the turns recorded in the original.
+                    for _ in 0..132 {
                         app.update();
                     }
                 }
@@ -1641,8 +1635,7 @@ fn native_stationary_and_driving_turns() {
                     "{}: steering stalled or reversed (moving={moving}): {yaw}",
                     robot.name
                 );
-                // The original leans too: C.R.U.S.H. by up to 29 degrees in a turn at 16 m/s.
-                // Here it turns at 23 m/s.
+                // The original leans too: C.R.U.S.H. by up to 30 degrees in a turn at 16 m/s.
                 assert!(up > 0.79, "{}: steering tipped chassis", robot.name);
                 if moving {
                     assert!(start_speed > 1., "moving test did not accelerate");
