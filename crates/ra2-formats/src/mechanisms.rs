@@ -250,6 +250,9 @@ pub fn build(
                     };
                     pivot.electricity *= 0.1;
                     rig.joints.push(pivot);
+                    // A steering unit has one number in `power`: the force that pushes its
+                    // wheels (4f6700). Spin motors have their speed there.
+                    spec.force = power.first().copied().unwrap_or(spec.force);
                     spec.parent = knuckle;
                     spec.kind = ActuatorKind::Spin;
                     spec.limits = None;

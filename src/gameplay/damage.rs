@@ -17,9 +17,27 @@ pub(crate) struct Solid {
 #[derive(Default, Clone)]
 pub(crate) struct BodyParts {
     pub solids: Vec<Solid>,
+    /// The chassis by its own surface. Without it, it weighs as its solid.
+    pub chassis: Option<bevy_rapier3d::rapier::dynamics::MassProperties>,
+    /// Sensors of wheels and SmartZones. They touch nothing but have a weight.
+    pub sensors: Vec<(usize, bevy_rapier3d::rapier::dynamics::MassProperties)>,
     pub visuals: Vec<(usize, Entity)>,
     pub masses: Vec<(usize, f32)>,
     pub wheels: Vec<(usize, f32)>,
+}
+impl BodyParts {
+    /// Mass and inertia of the parts that `keep` picks.
+    pub fn weigh(&self, keep: impl Fn(usize) -> bool) -> MassProperties {
+        let chassis = self.chassis.filter(|_| keep(0));
+        let masses = self.masses.iter().filter(|m| keep(m.0));
+        let masses = masses.filter(|m| m.0 > 0 || chassis.is_none());
+        let masses: Vec<_> = masses.copied().collect();
+        let solids = super::mass::properties(&self.solids, &masses).into_rapier();
+        let sensors = self.sensors.iter().filter(|s| keep(s.0)).map(|s| s.1);
+        MassProperties::from_rapier(super::mass::sum(
+            std::iter::once(solids).chain(chassis).chain(sensors),
+        ))
+    }
 }
 #[derive(Clone, Copy)]
 struct ImpactBody {
@@ -120,7 +138,7 @@ pub(crate) fn capture(
         );
         // Connected bodies react together. Using only a light wheel/hammer's inverse
         // inertia can reduce a whole robot striking a wall to < 1 joule.
-        let whole: bevy_rapier3d::rapier::dynamics::MassProperties = garage
+        let parts = garage
             .bodies
             .iter()
             .enumerate()
@@ -130,8 +148,8 @@ pub(crate) fn capture(
                 local.get().into_rapier().transform_by(
                     &bevy_rapier3d::rapier::math::Pose::from_parts(t.translation, t.rotation),
                 )
-            })
-            .sum();
+            });
+        let whole = super::mass::sum(parts);
         garage.damage.assembly = ImpactBody {
             velocity: Velocity::zero(),
             properties: ReadWorldMassProperties {
@@ -440,7 +458,7 @@ pub(crate) fn detach(
     let mut solids = vec![];
     let mut visuals = vec![];
     let mut mass = 0_f32;
-    let mut detached_properties = bevy_rapier3d::rapier::dynamics::MassProperties::default();
+    let mut detached_properties = vec![];
     let mut motions = Vec::new();
     let mut owned_bodies = BTreeSet::new();
     for (index, parts) in garage.damage.bodies.iter_mut().enumerate() {
@@ -455,22 +473,13 @@ pub(crate) fn detach(
             continue;
         };
         let delta = inverse * body_pose.to_matrix();
-        let lost_solids = parts
-            .solids
-            .iter()
-            .filter(|s| detached.contains(&s.component))
-            .cloned()
-            .collect::<Vec<_>>();
-        let lost_masses = parts
-            .masses
-            .iter()
-            .filter(|(c, _)| detached.contains(c))
-            .copied()
-            .collect::<Vec<_>>();
         let (_, r, t) = delta.to_scale_rotation_translation();
-        detached_properties += super::mass::properties(&lost_solids, &lost_masses)
-            .into_rapier()
-            .transform_by(&bevy_rapier3d::rapier::math::Pose::from_parts(t, r));
+        detached_properties.push(
+            parts
+                .weigh(|component| detached.contains(&component))
+                .into_rapier()
+                .transform_by(&bevy_rapier3d::rapier::math::Pose::from_parts(t, r)),
+        );
         parts.solids.retain(|s| {
             if !detached.contains(&s.component) {
                 return true;
@@ -480,6 +489,7 @@ pub(crate) fn detach(
             solids.push((p, r, s.collider.clone()));
             false
         });
+        parts.sensors.retain(|s| !detached.contains(&s.0));
         parts.visuals.retain(|&(component, visual)| {
             if !detached.contains(&component) {
                 return true;
@@ -517,10 +527,7 @@ pub(crate) fn detach(
                             .collect(),
                     )
                 },
-                ColliderMassProperties::MassProperties(super::mass::properties(
-                    &parts.solids,
-                    &parts.masses,
-                )),
+                ColliderMassProperties::MassProperties(parts.weigh(|_| true)),
             ));
         }
     }
@@ -528,6 +535,7 @@ pub(crate) fn detach(
         return;
     }
     let collider = Collider::compound(solids);
+    let detached_properties = super::mass::sum(detached_properties);
     let centre = pose.transform_point(detached_properties.local_com);
     velocity.linear = velocity.linear_velocity_at_point(centre, properties.center_of_mass);
     if mass > 0. {
