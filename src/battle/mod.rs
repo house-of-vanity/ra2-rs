@@ -563,6 +563,7 @@ pub(crate) fn step(
     mut s: ResMut<Session>,
     mut nav: ResMut<Navigation>,
     poses: Query<&Transform, With<RobotBody>>,
+    masses: Query<&ReadWorldMassProperties, With<RobotBody>>,
     owners: Query<&crate::gameplay::RobotOwner>,
 ) {
     if (nav.page != Page::Match && !s.network)
@@ -634,6 +635,7 @@ pub(crate) fn step(
             let mut eliminated = s.eliminated;
             let mode = s.mode;
             let mut countdown = [0; 4];
+            let mut expired = [false; 4];
             let s = &mut *s;
             let ringout_y = s.arena_state.ringout_y;
             for r in &mut s.robots {
@@ -644,17 +646,25 @@ pub(crate) fn step(
                 let dead = pose.is_none_or(|p| defeated(r, p.translation));
                 // Tabletop's objective is falling off; a disabled robot can still be pushed off.
                 eliminated[slot] |= ringout || (mode != Mode::TableTop && dead);
-                if mode != Mode::TableTop
-                    && !eliminated[slot]
-                    && let Some(p) = pose
+                if !eliminated[slot]
+                    && let Some(chassis) = r.bodies.first().and_then(|e| masses.get(*e).ok())
                 {
-                    (countdown[slot], eliminated[slot]) =
-                        s.immobility[slot].advance(p.translation.xz());
-                    s.counted_out[slot] = eliminated[slot];
+                    (countdown[slot], expired[slot]) =
+                        s.immobility[slot].advance(chassis.center_of_mass);
                 }
-                if eliminated[slot] || dead {
+                if eliminated[slot] || dead || expired[slot] {
                     r.running = false;
                 }
+            }
+            // The original counts robots out one by one and stops at the last side standing.
+            for slot in (0..4).filter(|&slot| expired[slot]) {
+                if arena_core::match_rules::resolve(s.mode, active, eliminated, s.score, false)
+                    .is_some()
+                {
+                    break;
+                }
+                eliminated[slot] = true;
+                s.counted_out[slot] = true;
             }
             if countdown
                 .iter()
