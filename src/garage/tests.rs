@@ -1020,6 +1020,40 @@ fn garage_wall_impacts_damage_hp_but_resting_contacts_do_not() {
     );
 }
 
+/// Mass and inertia about the side, upright and long axis, read from the original's memory.
+#[test]
+#[ignore = "requires a local RA2 installation"]
+fn chassis_weigh_as_in_the_original() {
+    for (path, original) in [
+        ("Teams/Team0/Bot0.bot", [236.2, 46.82, 74.78, 36.35]),
+        ("Teams/Team0/Bot3.bot", [211.0, 32.28, 40.15, 28.64]),
+        // These two carry a SmartZone of 2 kg ahead of them.
+        ("AI/Team0/Bot0.bot", [163.5, 23.28, 39.08, 21.27]),
+        ("AI/Team1/Bot2.bot", [350.0, 86.52, 151.1, 88.85]),
+        ("Teams/Team0/Bot4.bot", [162.2, 30.53, 42.60, 19.68]),
+        ("AI/Team3/Bot0.bot", [146.0, 21.73, 33.86, 21.36]),
+        ("AI/Team4/Bot2.bot", [280.3, 125.83, 163.29, 49.37]),
+        ("AI/Team12/Bot1.bot", [251.2, 69.54, 85.16, 30.03]),
+    ] {
+        let (mut app, robot) = native_garage(path);
+        app.update();
+        let hull = &app.world().resource::<Garage>().damage.bodies[0];
+        assert!(hull.chassis.is_some(), "{}", robot.name);
+        let hull = hull.weigh(|_| true).into_rapier();
+        let inertia = hull.reconstruct_inertia_matrix();
+        let found = [
+            hull.mass(),
+            inertia.x_axis.x,
+            inertia.y_axis.y,
+            inertia.z_axis.z,
+        ];
+        for (found, original) in found.into_iter().zip(original) {
+            println!("{}: {found:.2}, original {original}", robot.name);
+            assert!((found / original - 1.).abs() < 0.01, "{}", robot.name);
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires native robot parts"]
 fn garage_destroyed_wheel_detaches_once_without_mutating_blueprint() {

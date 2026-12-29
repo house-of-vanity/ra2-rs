@@ -17,7 +17,9 @@ pub(crate) struct Solid {
 #[derive(Default, Clone)]
 pub(crate) struct BodyParts {
     pub solids: Vec<Solid>,
-    /// Ground sensors of the wheels. They touch nothing but have a weight.
+    /// The chassis by its own surface. Without it, it weighs as its solid.
+    pub chassis: Option<bevy_rapier3d::rapier::dynamics::MassProperties>,
+    /// Sensors of wheels and SmartZones. They touch nothing but have a weight.
     pub sensors: Vec<(usize, bevy_rapier3d::rapier::dynamics::MassProperties)>,
     pub visuals: Vec<(usize, Entity)>,
     pub masses: Vec<(usize, f32)>,
@@ -26,10 +28,15 @@ pub(crate) struct BodyParts {
 impl BodyParts {
     /// Mass and inertia of the parts that `keep` picks.
     pub fn weigh(&self, keep: impl Fn(usize) -> bool) -> MassProperties {
-        let masses: Vec<_> = self.masses.iter().filter(|m| keep(m.0)).copied().collect();
+        let chassis = self.chassis.filter(|_| keep(0));
+        let masses = self.masses.iter().filter(|m| keep(m.0));
+        let masses = masses.filter(|m| m.0 > 0 || chassis.is_none());
+        let masses: Vec<_> = masses.copied().collect();
         let solids = super::mass::properties(&self.solids, &masses).into_rapier();
         let sensors = self.sensors.iter().filter(|s| keep(s.0)).map(|s| s.1);
-        MassProperties::from_rapier(super::mass::sum(std::iter::once(solids).chain(sensors)))
+        MassProperties::from_rapier(super::mass::sum(
+            std::iter::once(solids).chain(chassis).chain(sensors),
+        ))
     }
 }
 #[derive(Clone, Copy)]

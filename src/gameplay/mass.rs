@@ -71,6 +71,11 @@ fn shape(collider: &Collider) -> Mass {
         return collider.raw.mass_properties(1.).into();
     };
     let (points, triangles) = hull.to_trimesh();
+    tetrahedra(&points, triangles)
+}
+/// A closed surface of density 1. Turned inside out, it has the same centre and inertia, because
+/// its volume is negative as well.
+fn tetrahedra(points: &[Vec3], triangles: impl IntoIterator<Item = [u32; 3]>) -> Mass {
     let origin = points[0];
     let (mut volume, mut centre, mut spread) = (0., Vec3::ZERO, Mat3::ZERO);
     for corners in triangles {
@@ -81,15 +86,16 @@ fn shape(collider: &Collider) -> Mass {
         centre += sum * size / 24.;
         spread += (outer(sum) + outer(a) + outer(b) + outer(c)) * (size / 120.);
     }
-    if volume <= 0. {
+    if volume == 0. {
         return Mass::default();
     }
     centre /= volume;
     let trace = spread.x_axis.x + spread.y_axis.y + spread.z_axis.z;
+    let inertia = Mat3::from_diagonal(Vec3::splat(trace)) - spread - point(centre) * volume;
     Mass {
-        mass: volume,
+        mass: volume.abs(),
         centre: origin + centre,
-        inertia: Mat3::from_diagonal(Vec3::splat(trace)) - spread - point(centre) * volume,
+        inertia: inertia * volume.signum(),
     }
 }
 fn solid(solid: &Solid) -> Mass {
@@ -108,7 +114,9 @@ fn solid(solid: &Solid) -> Mass {
 
 /// A hull with a mass of its own.
 pub(crate) fn hull(points: &[Vec3], mass: f32) -> Option<NativeMass> {
-    let part = shape(&Collider::convex_hull(points)?);
+    weighing(shape(&Collider::convex_hull(points)?), mass)
+}
+fn weighing(part: Mass, mass: f32) -> Option<NativeMass> {
     (part.mass > 0. && mass > 0.).then(|| {
         Mass {
             mass,
@@ -117,6 +125,36 @@ pub(crate) fn hull(points: &[Vec3], mass: f32) -> Option<NativeMass> {
         }
         .into()
     })
+}
+/// A chassis as the original weighs it (53c400): its own surface with all notches, and not the
+/// convex hull it touches with. Nothing if the surface has holes or adds up to nonsense. The
+/// original only looks out for a volume of zero, and then takes the origin as centre (528c9d).
+pub(crate) fn chassis(surface: &arena_core::Object, mass: f32) -> Option<NativeMass> {
+    let points: Vec<_> = surface.positions().collect();
+    let faces = surface.faces.iter();
+    let triangles: Vec<_> = faces.map(|f| f.vertices.map(|i| i as u32)).collect();
+    if (triangles.iter().flatten()).any(|i| *i as usize >= points.len()) {
+        return None;
+    }
+    // The faces of a closed surface look in all directions alike.
+    let (mut sum, mut area) = (Vec3::ZERO, 0.);
+    for corners in &triangles {
+        let [a, b, c] = corners.map(|i| points[i as usize]);
+        let face = (b - a).cross(c - a);
+        sum += face;
+        area += face.length();
+    }
+    if area == 0. || sum.length() > 0.001 * area {
+        return None;
+    }
+    let solid = tetrahedra(&points, triangles);
+    let low = points.iter().copied().reduce(Vec3::min)?;
+    let high = points.iter().copied().reduce(Vec3::max)?;
+    let inside = solid.centre.cmpge(low).all() && solid.centre.cmple(high).all();
+    let least = solid.inertia.symmetric_eigen().eigenvalues.min_element();
+    (inside && least > 0.)
+        .then(|| weighing(solid, mass))
+        .flatten()
 }
 pub(crate) fn sum(parts: impl IntoIterator<Item = NativeMass>) -> NativeMass {
     let parts: Vec<_> = parts.into_iter().collect();
@@ -206,6 +244,173 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn any_inertia_keeps_its_axes() {
+        // Different about every axis, unlike a wheel.
+        for lengths in [
+            Vec3::new(1., 2., 4.),
+            Vec3::new(4., 5., 6.),
+            Vec3::new(1., 5., 5.5),
+        ] {
+            for i in 0..200 {
+                let turn =
+                    Quat::from_euler(EulerRot::XYZ, i as f32, i as f32 * 0.7, 0.3 * i as f32);
+                let turn = Mat3::from_quat(turn);
+                let inertia = turn * Mat3::from_diagonal(lengths) * turn.transpose();
+                let mass = Mass {
+                    mass: 1.,
+                    centre: Vec3::ZERO,
+                    inertia,
+                };
+                let found = NativeMass::from(mass).reconstruct_inertia_matrix();
+                assert!(
+                    found.abs_diff_eq(inertia, 0.001),
+                    "{found} is not {inertia}"
+                );
+            }
+        }
+    }
+    /// A block of 4 × 1 × 3 with a notch of 2 × 1 × 2 cut into its front, seen from above as a U.
+    fn notched() -> arena_core::Object {
+        let outline = [
+            (0, 0),
+            (4, 0),
+            (4, 3),
+            (3, 3),
+            (3, 1),
+            (1, 1),
+            (1, 3),
+            (0, 3),
+        ];
+        let vertices = [0., 1.].into_iter();
+        let vertices =
+            vertices.flat_map(|y| outline.map(|(x, z)| Vec3::new(x as f32, y, z as f32)));
+        // Three rectangles make up the U.
+        let top = [
+            [0, 5, 1],
+            [1, 5, 4],
+            [1, 4, 2],
+            [2, 4, 3],
+            [0, 7, 5],
+            [7, 6, 5],
+        ];
+        let sides = (0..8).flat_map(|i| {
+            let j = (i + 1) % 8;
+            [[i, i + 8, j], [j, i + 8, j + 8]]
+        });
+        let faces = top.into_iter().map(|[a, b, c]| [a + 8, b + 8, c + 8]);
+        let faces = faces.chain(top.map(|[a, b, c]| [a, c, b])).chain(sides);
+        arena_core::Object {
+            name: "chassis".into(),
+            visible: true,
+            parent: None,
+            transform: Mat4::IDENTITY,
+            vertices: vertices.collect(),
+            faces: faces
+                .map(|vertices| arena_core::Face {
+                    vertices,
+                    material: 0,
+                    uv: [[0.; 2]; 3],
+                    normals: [Vec3::ZERO; 3],
+                })
+                .collect(),
+            material: 0,
+            uv_channels: default(),
+        }
+    }
+    #[test]
+    fn a_notch_weighs_nothing_whichever_way_the_faces_look() {
+        let mut surface = notched();
+        for _ in 0..2 {
+            let found = chassis(&surface, 8.).unwrap();
+            assert!((found.mass() - 8.).abs() < 0.001);
+            assert!(found.local_com.abs_diff_eq(Vec3::new(2., 0.5, 1.25), 0.001));
+            // 12 cubes of 1 kg about the upright axis, less the 4 of the notch.
+            let block = 12. * ((16. + 9.) / 12. + 0.25_f32.powi(2));
+            let notch = 4. * ((4. + 4.) / 12. + 0.75_f32.powi(2));
+            let upright = found.reconstruct_inertia_matrix().y_axis.y;
+            assert!((upright - (block - notch)).abs() < 0.001, "{upright}");
+            for face in &mut surface.faces {
+                face.vertices.reverse();
+            }
+        }
+    }
+    /// Boxes in one closed surface: middle, size, and whether the faces look inwards.
+    fn boxes(parts: &[(Vec3, Vec3, bool)]) -> arena_core::Object {
+        let mut surface = notched();
+        surface.vertices.clear();
+        surface.faces.clear();
+        for &(middle, size, inwards) in parts {
+            let hull = Collider::cuboid(size.x / 2., size.y / 2., size.z / 2.);
+            let (points, triangles) = hull.raw.as_cuboid().unwrap().to_trimesh();
+            let first = surface.vertices.len();
+            surface.vertices.extend(points.iter().map(|p| middle + *p));
+            for triangle in triangles {
+                let mut vertices = triangle.map(|i| first + i as usize);
+                if inwards {
+                    vertices.reverse();
+                }
+                surface.faces.push(arena_core::Face {
+                    vertices,
+                    material: 0,
+                    uv: [[0.; 2]; 3],
+                    normals: [Vec3::ZERO; 3],
+                });
+            }
+        }
+        surface
+    }
+    #[test]
+    fn a_chassis_that_adds_up_to_nonsense_falls_back_to_its_hull() {
+        let cube = (Vec3::ZERO, Vec3::splat(3.), false);
+        let slab = (Vec3::ZERO, Vec3::new(1., 3., 3.), false);
+        let weigh = |body, hole| chassis(&boxes(&[body, hole]), 8.);
+        // A real hole.
+        let hollow = weigh(cube, (Vec3::ZERO, Vec3::ONE, true)).unwrap();
+        assert!(hollow.local_com.length() < 0.001);
+        // Beside the slab it pulls the centre 2 cm out of the box around both.
+        let beside = (Vec3::X * 1.2, Vec3::new(1., 1.65, 1.65), true);
+        assert!(weigh(slab, beside).is_none());
+        // Longer than the cube it takes away more inertia than there is.
+        assert!(weigh(cube, (Vec3::ZERO, Vec3::new(12., 1.5, 0.75), true)).is_none());
+    }
+    #[test]
+    fn a_chassis_that_encloses_nothing_falls_back_to_its_hull() {
+        let broken: [fn(&mut arena_core::Object); 5] = [
+            |surface| surface.faces.clear(),
+            |surface| surface.vertices.clear(),
+            |surface| surface.faces.truncate(6),
+            |surface| surface.faces.pop().map_or((), drop),
+            // Squashed flat.
+            |surface| surface.vertices.iter_mut().for_each(|v| v.y = 0.),
+        ];
+        for change in broken {
+            let mut surface = notched();
+            change(&mut surface);
+            assert!(chassis(&surface, 8.).is_none());
+        }
+        let parts = |chassis| damage::BodyParts {
+            solids: vec![Solid {
+                tool: false,
+                component: 0,
+                profile: default(),
+                position: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                collider: Collider::convex_hull(&notched().vertices).unwrap(),
+            }],
+            masses: vec![(0, 8.)],
+            chassis,
+            ..default()
+        };
+        let centre = |parts: damage::BodyParts| {
+            let whole = parts.weigh(|_| true);
+            assert!((whole.mass - 8.).abs() < 0.001);
+            assert_eq!(parts.weigh(|component| component > 0).mass, 0.);
+            whole.local_center_of_mass.z
+        };
+        assert!((centre(parts(None)) - 1.5).abs() < 0.001);
+        assert!((centre(parts(chassis(&notched(), 8.))) - 1.25).abs() < 0.001);
     }
     #[test]
     fn a_wheel_weighs_as_much_as_its_tyre_and_its_sensor() {

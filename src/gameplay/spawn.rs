@@ -265,24 +265,29 @@ pub(crate) fn robot(
                     shapes.push((translation, rotation, collider));
                 }
             }
-            if robot.components[i].class == "Wheel" && rig.objects[i].contains(&body_index) {
-                // The original weighs a wheel's ground sensor too.
-                let place = inverse * assembly.parts[i].transform;
-                for sensor in asset.model.all_bodies() {
-                    let object = (asset.model.object(&sensor.proxy))
-                        .or_else(|| asset.model.object(&sensor.name));
-                    if let Some(object) = object.filter(|_| sensor.disabled) {
-                        let points: Vec<_> = object
-                            .positions()
-                            .map(|p| place.transform_point3(p))
-                            .collect();
-                        let mass = super::mass::hull(&points, sensor.mass);
-                        parts.sensors.extend(mass.map(|mass| (i, mass)));
-                    }
-                }
-            }
             if model.objects.iter().any(|o| o.visible) {
                 visual_models.push((i, model));
+            }
+        }
+        // The original weighs the sensors of wheels and SmartZones too.
+        for (i, asset) in models.iter().enumerate() {
+            if !matches!(robot.components[i].class.as_str(), "Wheel" | "SmartZone")
+                || !rig.objects[i].contains(&body_index)
+            {
+                continue;
+            }
+            let place = inverse * assembly.parts[i].transform;
+            for sensor in asset.model.all_bodies() {
+                let object = (asset.model.object(&sensor.proxy))
+                    .or_else(|| asset.model.object(&sensor.name));
+                if let Some(object) = object.filter(|_| sensor.disabled) {
+                    let points: Vec<_> = object
+                        .positions()
+                        .map(|p| place.transform_point3(p))
+                        .collect();
+                    let mass = mass::hull(&points, sensor.mass);
+                    parts.sensors.extend(mass.map(|mass| (i, mass)));
+                }
             }
         }
         // Keep attribution consistent with the mass split used by the rig,
@@ -299,6 +304,14 @@ pub(crate) fn robot(
                 .find(|j| j.child == body_index)
                 .map_or(0, |j| j.component);
             parts.masses.push((owner, body.mass.max(0.01)));
+        }
+        if body_index == 0
+            && let [surface] = &models[0].model.objects[..]
+            && let Some((_, mass)) = parts.masses.iter().find(|m| m.0 == 0)
+        {
+            let mut surface = surface.clone();
+            surface.transform = inverse * assembly.parts[0].transform * surface.transform;
+            parts.chassis = mass::chassis(&surface, *mass);
         }
         // Zero-volume axle bodies are valid; attached wheels add geometry to the same group.
         let collider = if shapes.is_empty() {
