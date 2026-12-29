@@ -646,8 +646,7 @@ pub(crate) fn step(
                 let dead = pose.is_none_or(|p| defeated(r, p.translation));
                 // Tabletop's objective is falling off; a disabled robot can still be pushed off.
                 eliminated[slot] |= ringout || (mode != Mode::TableTop && dead);
-                if mode != Mode::TableTop
-                    && !eliminated[slot]
+                if !eliminated[slot]
                     && let Some(chassis) = r.bodies.first().and_then(|e| masses.get(*e).ok())
                 {
                     (countdown[slot], expired[slot]) =

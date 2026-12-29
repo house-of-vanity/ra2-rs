@@ -153,6 +153,7 @@ mod tests {
             (Mode::Deathmatch, [1, 0, 0, 0], [0, 1, 0, 0]),
             (Mode::BattleRoyal, [1, 1, 1, 0], [0, 0, 0, 1]),
             (Mode::Teams, [1, 1, 0, 0], [0, 0, 1, 1]),
+            (Mode::TableTop, [1, 1, 1, 0], [0, 0, 0, 1]),
             (Mode::KingOfHill, [1, 1, 1, 0], [0, 0, 0, 1]),
         ] {
             let mut app = standing(mode);
@@ -174,6 +175,15 @@ mod tests {
         let session = play(&mut app, 10);
         assert_eq!(session.eliminated, [true, true, true, false]);
         assert_eq!(session.counted_out, [false, true, true, false]);
+    }
+
+    #[test]
+    fn a_destroyed_robot_on_a_tabletop_is_counted_out() {
+        let mut app = standing(Mode::TableTop);
+        let mut session = app.world_mut().resource_mut::<Session>();
+        session.robots[0].damage.health.parts[0].current = 0.;
+        assert_eq!(play(&mut app, 20).eliminated, [false; 4]);
+        assert!(play(&mut app, 1).counted_out[0]);
     }
 
     #[test]
