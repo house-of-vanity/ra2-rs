@@ -25,7 +25,6 @@ struct Body {
     friction: Option<Friction>,
     restitution: Option<Restitution>,
     groups: Option<CollisionGroups>,
-    damping: Option<Damping>,
     sleeping: Option<Sleeping>,
     ccd: Option<Ccd>,
     iterations: Option<AdditionalSolverIterations>,
@@ -145,7 +144,6 @@ impl Blueprint {
                 friction: entity.get::<Friction>().copied(),
                 restitution: entity.get::<Restitution>().copied(),
                 groups: entity.get::<CollisionGroups>().copied(),
-                damping: entity.get::<Damping>().copied(),
                 sleeping: entity.get::<Sleeping>().copied(),
                 ccd: entity.get::<Ccd>().copied(),
                 iterations: entity.get::<AdditionalSolverIterations>().copied(),
@@ -225,7 +223,8 @@ impl Scene {
                 )
                     .chain()
                     .before(PhysicsSet::SyncBackend),
-            );
+            )
+            .add_systems(Update, gameplay::drag::before_the_step());
         // The prediction world is stepped several times per frame; on a phone the thread
         // hand-offs of the multi-threaded executor cost far more than the systems themselves.
         #[cfg(target_os = "android")]
@@ -267,7 +266,6 @@ impl Scene {
             component!(friction);
             component!(restitution);
             component!(groups);
-            component!(damping);
             component!(sleeping);
             component!(ccd);
             component!(iterations);

@@ -101,6 +101,7 @@ pub(crate) fn native_garage(path: &str) -> (App, RobotDefinition) {
             .chain()
             .before(PhysicsSet::SyncBackend),
     )
+    .add_systems(FixedUpdate, crate::gameplay::drag::before_the_step())
     .add_systems(FixedUpdate, damage::contacts.after(PhysicsSet::Writeback));
     (app, robot)
 }
@@ -1205,10 +1206,10 @@ fn a_robot_that_lost_every_wheel_still_meets_the_air() {
     for _ in 0..120 {
         app.update();
     }
-    // A tenth of the chassis's drag on the ground. Without it, 3.9 m/s would be left.
+    // A tenth of the chassis's drag on the ground. Without it, 4 m/s would be left.
     let speed = app.world().get::<Velocity>(bodies[0]).unwrap().linear.x;
     println!("{speed:.2} m/s after 1 s");
-    assert!((3.4..3.7).contains(&speed), "{speed}");
+    assert!((3.6..3.8).contains(&speed), "{speed}");
 }
 
 #[test]

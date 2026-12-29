@@ -387,10 +387,6 @@ pub(crate) fn robot(
                     },
                 },
                 Restitution::coefficient(0.03),
-                Damping {
-                    linear_damping: 0.03,
-                    angular_damping: 0.1,
-                },
                 CollisionGroups::new(garage.group, Group::ALL & !garage.group),
                 RapierContextEntityLink(garage.context),
             ))

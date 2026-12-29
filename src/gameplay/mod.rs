@@ -1,6 +1,7 @@
 //! Shared articulated robot runtime used by the workshop and Exhibition.
 pub(crate) mod camera;
 pub(crate) mod damage;
+pub(crate) mod drag;
 pub(crate) mod drive;
 pub(crate) mod mass;
 pub(crate) mod numbers;
@@ -95,6 +96,7 @@ impl Plugin for GameplayPlugin {
                     .chain()
                     .before(PhysicsSet::SyncBackend),
             )
+            .add_systems(FixedUpdate, drag::before_the_step())
             .add_systems(FixedUpdate, damage::contacts.after(PhysicsSet::Writeback))
             .add_systems(
                 Update,

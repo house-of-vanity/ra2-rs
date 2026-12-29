@@ -362,6 +362,39 @@ fn native_prediction_replays_a_wall_with_the_wheels_of_the_confirmed_step() {
 
 #[test]
 #[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
+fn native_prediction_slows_a_weapon_without_power() {
+    let (source, mut initial) = source("Ninja");
+    let scene = Scene::new(source.clone()).unwrap();
+    let robot = scene.robot();
+    let mut joints = robot.rig.as_ref().unwrap().joints.iter();
+    let star = joints.find(|j| {
+        j.kind == arena_core::mechanism::ActuatorKind::Spin
+            && robot.damage.bodies[j.child].wheels.is_empty()
+    });
+    let star = star.unwrap();
+    let axis = |bodies: &[Pose]| Quat::from_array(bodies[star.parent].rotation) * star.axis;
+    initial.bodies[star.child].angular = (axis(&initial.bodies) * 20.).to_array();
+    let mut p = Prediction::default();
+    let mut stats = Stats::default();
+    p.confirm(Some(source), &initial, 0, &mut stats).unwrap();
+    let document = robot.document.as_ref().unwrap();
+    let keys = document.controllers.iter().map(|c| c.keys.len()).sum();
+    let mut spin = |steps: usize| {
+        for _ in 0..steps {
+            p.advance(vec![0; keys], &mut stats);
+        }
+        let bodies = p.scene.as_ref().unwrap().poses();
+        let [hull, star] = [star.parent, star.child].map(|i| Vec3::from_array(bodies[i].angular));
+        (star - hull).dot(axis(&bodies))
+    };
+    let (start, end) = (spin(12), spin(162));
+    println!("{start:.1} rad/s, {end:.1} after 1.35 s");
+    // In the original's garage the star kept 22 to 26 per cent.
+    assert!((0.2..0.3).contains(&(end / start)), "{start} to {end}");
+}
+
+#[test]
+#[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
 fn native_prediction_history_is_bounded_and_old_checkpoint_recovers() {
     let (source, initial) = source("C.R.U.S.H");
     let mut p = Prediction::default();
