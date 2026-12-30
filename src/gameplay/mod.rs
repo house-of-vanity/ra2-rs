@@ -1,6 +1,7 @@
 //! Shared articulated robot runtime used by the workshop and Exhibition.
 pub(crate) mod camera;
 pub(crate) mod damage;
+pub(crate) mod drag;
 pub(crate) mod drive;
 pub(crate) mod mass;
 pub(crate) mod numbers;
@@ -25,6 +26,8 @@ pub(crate) struct RobotInstance {
     pub controls: Controls,
     pub commands: Vec<Command>,
     pub states: Vec<ActuatorState>,
+    /// Push of each joint's wheel at grip 1, set by `drive::motors`.
+    pub thrust: Vec<f32>,
     pub active: bool,
     pub running: bool,
     pub damage: damage::State,
@@ -45,6 +48,7 @@ impl RobotInstance {
             controls: Controls::default(),
             commands: vec![],
             states: vec![],
+            thrust: vec![],
             active: false,
             running: false,
             damage: damage::State::default(),
@@ -92,6 +96,7 @@ impl Plugin for GameplayPlugin {
                     .chain()
                     .before(PhysicsSet::SyncBackend),
             )
+            .add_systems(FixedUpdate, drag::before_the_step())
             .add_systems(FixedUpdate, damage::contacts.after(PhysicsSet::Writeback))
             .add_systems(
                 Update,

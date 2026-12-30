@@ -15,6 +15,11 @@ pub struct Config {
 pub struct GarageConfig {
     pub motor_force_scale: f32,
     pub motor_damping: f32,
+    // Version 1 files can still contain these. Neither affects the new drive model.
+    #[serde(rename = "wheel_drive_acceleration")]
+    _wheel_drive_acceleration: serde::de::IgnoredAny,
+    #[serde(rename = "wheel_motor_damping")]
+    _wheel_motor_damping: serde::de::IgnoredAny,
     pub servo_stiffness: f32,
     pub servo_damping: f32,
     pub strike_speed_scale: f32,
@@ -22,24 +27,20 @@ pub struct GarageConfig {
     pub smooth_wheel_contacts: bool,
     /// Native impact strength -> HP in this solver; independent of mesh density.
     pub impact_damage_scale: f32,
-    /// Weight/radius based drive torque budget, in m/s². Does not limit RPM.
-    pub wheel_drive_acceleration: f32,
-    /// Torque response per rad/s of wheel-speed error, independent of inertia.
-    pub wheel_motor_damping: f32,
 }
 impl Default for GarageConfig {
     fn default() -> Self {
         Self {
             motor_force_scale: 40.0,
             motor_damping: 20.0,
+            _wheel_drive_acceleration: serde::de::IgnoredAny,
+            _wheel_motor_damping: serde::de::IgnoredAny,
             servo_stiffness: 400.0,
             servo_damping: 35.0,
             strike_speed_scale: 1.35,
             strike_force_scale: 1.6,
             smooth_wheel_contacts: true,
             impact_damage_scale: 0.25,
-            wheel_drive_acceleration: 8.0,
-            wheel_motor_damping: 100.0,
         }
     }
 }
@@ -65,12 +66,18 @@ impl Config {
             config.garage.strike_speed_scale,
             config.garage.strike_force_scale,
             config.garage.impact_damage_scale,
-            config.garage.wheel_drive_acceleration,
-            config.garage.wheel_motor_damping,
         ];
         if positive.iter().any(|v| !v.is_finite() || *v <= 0.) {
             return Err("Invalid scene/robot parameters in configuration".into());
         }
         Ok(config)
     }
+}
+
+#[test]
+fn version_one_accepts_retired_wheel_settings_but_not_typos() {
+    let old = "(version:1,garage:(motor_damping:12.0,wheel_drive_acceleration:8.0,wheel_motor_damping:100.0))";
+    let config: Config = ron::from_str(old).unwrap();
+    assert_eq!(config.garage.motor_damping, 12.0);
+    assert!(ron::from_str::<Config>(&old.replace("wheel_motor_damping", "motor_dampin")).is_err());
 }

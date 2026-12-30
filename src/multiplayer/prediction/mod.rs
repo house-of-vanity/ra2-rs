@@ -14,7 +14,7 @@ use arena_net::{
 };
 use arena_net_io::session::Request;
 use bevy::prelude::*;
-use scene::{Blueprint, Scene};
+use scene::{Blueprint, Grounds, Scene};
 use std::{collections::VecDeque, time::Instant};
 #[derive(Resource, Default, Debug)]
 pub(crate) struct Stats {
@@ -49,6 +49,8 @@ pub(crate) struct Prediction {
     sequence: u64,
     pending: VecDeque<InputCommand>,
     history: VecDeque<(u64, Vec<Pose>)>,
+    /// The confirmed step and all later ones.
+    grounds: VecDeque<(u64, Grounds)>,
     edges: Vec<u32>,
     levels: Vec<u8>,
     offset: Vec3,
@@ -120,6 +122,7 @@ impl Prediction {
             }
             self.pending.clear();
             self.history.clear();
+            self.grounds.clear();
             self.sequence = if changed {
                 r.acknowledged
             } else {
@@ -135,6 +138,11 @@ impl Prediction {
         self.active = frame.phase == 2 && !frame.paused && !frame.eliminated[slot];
         let scene = self.scene.as_mut().ok_or("Prediction scene missing")?;
         scene.restore(frame)?;
+        self.grounds.retain(|(step, _)| *step == r.acknowledged);
+        if self.grounds.is_empty() {
+            self.grounds.push_back((r.acknowledged, vec![]));
+        }
+        scene.set_grounds(&self.grounds[0].1);
         self.pending.retain(|c| c.sequence > r.acknowledged);
         self.history.clear();
         if r.acknowledged > self.sequence {
@@ -145,6 +153,7 @@ impl Prediction {
         for command in &self.pending {
             scene.step(command);
             self.history.push_back((command.sequence, scene.poses()));
+            self.grounds.push_back((command.sequence, scene.grounds()));
             stats.replayed += 1;
         }
         if self.active
@@ -193,6 +202,7 @@ impl Prediction {
         if let Some(scene) = &mut self.scene {
             scene.step(&c);
             self.history.push_back((c.sequence, scene.poses()));
+            self.grounds.push_back((c.sequence, scene.grounds()));
         }
         self.pending.push_back(c);
         while self.pending.len() > HISTORY {
@@ -200,6 +210,9 @@ impl Prediction {
         }
         while self.history.len() > HISTORY {
             self.history.pop_front();
+        }
+        while self.grounds.len() > HISTORY + 1 {
+            self.grounds.pop_front();
         }
         stats.pending = self.pending.len();
         stats.steps += 1;
