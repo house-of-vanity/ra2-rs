@@ -25,6 +25,7 @@ pub(crate) fn motors_for(
         bodies,
         rig,
         states,
+        thrust,
         commands,
         damage,
         document,
@@ -36,6 +37,7 @@ pub(crate) fn motors_for(
     let dt = crate::STEP as f32;
     let mut electric_capacity = 0.;
     let mut electric_rate = 0.;
+    let mut electric_rated = 0.;
     let mut air_capacity = 0.;
     let mut air_rate = 0.;
     for s in damage
@@ -44,22 +46,24 @@ pub(crate) fn motors_for(
         .filter(|s| damage.health.operational(s.component))
     {
         electric_capacity += s.electricity;
-        electric_rate += s.electric_rate;
+        electric_rated += s.electric_rate;
+        // A damaged battery gives less (4b40a0), down to half.
+        let health = damage.health.parts[s.component].fraction();
+        electric_rate += s.electric_rate * (0.5 + 0.5 * health);
         air_capacity += s.air;
         air_rate += s.air_rate;
     }
     rig.electrical.capacity = electric_capacity;
     rig.electrical.max_rate = electric_rate;
+    rig.electrical.rated = electric_rated;
     rig.electrical.remaining = rig.electrical.remaining.min(electric_capacity);
     rig.pneumatic.capacity = air_capacity;
     rig.pneumatic.max_rate = air_rate;
     rig.pneumatic.remaining = rig.pneumatic.remaining.min(air_capacity);
     let mut measured = vec![None; rig.joints.len()];
-    let mut axes = rig.joints.iter().map(|j| j.axis).collect::<Vec<_>>();
     for (_, Motor(i), joint) in joints.iter().filter(|(e, _, _)| bodies.contains(e)) {
         let spec = &rig.joints[*i];
         if let Ok([parent, child]) = poses.get_many([bodies[spec.parent], bodies[spec.child]]) {
-            axes[*i] = parent.rotation * joint.data.as_ref().local_basis1() * Vec3::X;
             measured[*i] = Some(joint_position(
                 parent,
                 child,
@@ -101,7 +105,15 @@ pub(crate) fn motors_for(
         .joints
         .iter()
         .zip(&targets)
-        .map(|(j, t)| j.electricity * t.2)
+        .zip(states.iter())
+        .map(|((j, t), state)| match j.kind {
+            // Not for steering alone.
+            ActuatorKind::Spin if t.2 > 0. => {
+                j.electricity * commands.get(j.component).map_or(0., |c| c.drive.abs())
+            }
+            ActuatorKind::Burst if !state.takes_power(j) => 0.,
+            _ => j.electricity * t.2,
+        })
         .sum();
     let air: f32 = rig
         .joints
@@ -109,14 +121,7 @@ pub(crate) fn motors_for(
         .zip(&targets)
         .map(|(j, t)| j.air * t.2)
         .sum();
-    let e = if electric > 0. && rig.electrical.max_rate <= 0. {
-        0.
-    } else if electric > 0.0 {
-        rig.electrical
-            .consume(electric.min(rig.electrical.max_rate), dt)
-    } else {
-        f32::from(rig.electrical.remaining > 0.0 && rig.electrical.max_rate > 0.0)
-    };
+    let e = rig.electrical.power(electric, dt);
     let a = if air > 0. && rig.pneumatic.max_rate <= 0. {
         0.
     } else if air > 0.0 {
@@ -127,48 +132,8 @@ pub(crate) fn motors_for(
     for command in commands.iter_mut() {
         command.fire = false;
     }
-    let wheel_radii: Vec<_> = rig
-        .joints
-        .iter()
-        .map(|j| {
-            if j.kind == ActuatorKind::Spin && damage.health.operational(j.component) {
-                damage.bodies[j.child]
-                    .wheels
-                    .iter()
-                    .filter(|(i, _)| damage.health.operational(*i))
-                    .map(|(_, r)| *r)
-                    .reduce(f32::max)
-            } else {
-                None
-            }
-        })
-        .collect();
-    let wheel_drives = wheel_radii.iter().flatten().count().max(1) as f32;
-    // Opposed wheel commands used for tank steering cancel the pitch
-    // reaction. Preserve their differential torque instead of weakening turns.
-    let mut reaction = Vec3::ZERO;
-    let mut demand = 0_f32;
-    for (i, j) in rig
-        .joints
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| wheel_radii[*i].is_some())
-    {
-        let drive = targets[i].1 / j.speed.abs().max(0.001);
-        reaction += axes[i] * drive;
-        demand += drive.abs();
-    }
-    let coherence = if demand > 0. {
-        reaction.length() / demand
-    } else {
-        0.
-    };
-    let connected_mass: f32 = damage
-        .bodies
-        .iter()
-        .flat_map(|b| &b.masses)
-        .map(|(_, m)| m)
-        .sum();
+    thrust.clear();
+    thrust.resize(rig.joints.len(), 0.);
     for (_, Motor(i), mut joint) in joints.iter_mut().filter(|(e, _, _)| bodies.contains(e)) {
         let spec = &rig.joints[*i];
         let (position, velocity, activity) = targets[*i];
@@ -185,26 +150,30 @@ pub(crate) fn motors_for(
             && !(spec.kind == ActuatorKind::Burst && fraction <= 0.5);
         let supply = if !has_control || !enabled {
             0.0
+        } else if spec.kind == ActuatorKind::Servo {
+            // Takes power, but turns as fast with an empty battery as with a full one (4ed3c0).
+            1.0
         } else {
             (if spec.electricity > 0.0 { e } else { 1.0 }) * (if spec.air > 0.0 { a } else { 1.0 })
         };
-        let data = joint.data.as_mut();
         if spec.kind == ActuatorKind::Spin {
-            data.set_motor_model(
-                axis,
-                if wheel_radii[*i].is_some() {
-                    MotorModel::ForceBased
-                } else {
-                    MotorModel::AccelerationBased
-                },
-            );
+            let drive = commands.get(spec.component).map_or(0., |c| c.drive);
+            thrust[*i] = tyres::thrust(spec.force, drive, supply, fraction);
         }
+        let data = joint.data.as_mut();
         let burst = matches!(spec.kind, ActuatorKind::Burst | ActuatorKind::BurstPiston);
         if burst {
             let target = position.unwrap_or(spec.start);
             let error = target - measured[*i].unwrap_or(spec.start);
             let striking = states[*i].burst_time > 0. && !states[*i].returning;
+            // Weak batteries take speed and force from a stroke (4468bc).
+            let power = if spec.kind == ActuatorKind::Burst {
+                supply
+            } else {
+                1.
+            };
             let speed = velocity.abs()
+                * power
                 * if striking {
                     tuning.strike_speed_scale
                 } else {
@@ -228,25 +197,20 @@ pub(crate) fn motors_for(
             }
         } else if let Some(position) = position {
             data.set_motor_position(axis, position, tuning.servo_stiffness, tuning.servo_damping);
-        } else if wheel_radii[*i].is_some() {
-            // Wheel control uses a torque response, independent of the tyre's
-            // inertia. A mass-normalized gain makes small wheels stall in turns.
-            data.set_motor_velocity(axis, velocity, tuning.wheel_motor_damping);
         } else {
-            data.set_motor_velocity(axis, velocity, tuning.motor_damping);
+            // Weak batteries take speed from a motor (4f59f9), not torque.
+            data.set_motor_velocity(axis, velocity * supply, tuning.motor_damping);
         }
+        let supply = match spec.kind {
+            ActuatorKind::Spin => f32::from(supply > 0.),
+            _ => supply,
+        };
         let native_torque = if burst && !states[*i].returning && activity > 0. {
             spec.burst_force * tuning.strike_force_scale
         } else {
             spec.force
         };
-        let torque = (native_torque * tuning.motor_force_scale).min(wheel_radii[*i].map_or(
-            f32::INFINITY,
-            |radius| {
-                connected_mass * tuning.wheel_drive_acceleration * radius
-                    / (wheel_drives * coherence.max(0.001))
-            },
-        ));
+        let torque = native_torque * tuning.motor_force_scale;
         data.set_motor_max_force(
             axis,
             if spec.kind == ActuatorKind::Passive {
