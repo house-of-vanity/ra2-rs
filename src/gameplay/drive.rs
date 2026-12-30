@@ -37,6 +37,7 @@ pub(crate) fn motors_for(
     let dt = crate::STEP as f32;
     let mut electric_capacity = 0.;
     let mut electric_rate = 0.;
+    let mut electric_rated = 0.;
     let mut air_capacity = 0.;
     let mut air_rate = 0.;
     for s in damage
@@ -45,12 +46,16 @@ pub(crate) fn motors_for(
         .filter(|s| damage.health.operational(s.component))
     {
         electric_capacity += s.electricity;
-        electric_rate += s.electric_rate;
+        electric_rated += s.electric_rate;
+        // A damaged battery gives less (4b40a0), down to half.
+        let health = damage.health.parts[s.component].fraction();
+        electric_rate += s.electric_rate * (0.5 + 0.5 * health);
         air_capacity += s.air;
         air_rate += s.air_rate;
     }
     rig.electrical.capacity = electric_capacity;
     rig.electrical.max_rate = electric_rate;
+    rig.electrical.rated = electric_rated;
     rig.electrical.remaining = rig.electrical.remaining.min(electric_capacity);
     rig.pneumatic.capacity = air_capacity;
     rig.pneumatic.max_rate = air_rate;
@@ -100,7 +105,15 @@ pub(crate) fn motors_for(
         .joints
         .iter()
         .zip(&targets)
-        .map(|(j, t)| j.electricity * t.2)
+        .zip(states.iter())
+        .map(|((j, t), state)| match j.kind {
+            // Not for steering alone.
+            ActuatorKind::Spin if t.2 > 0. => {
+                j.electricity * commands.get(j.component).map_or(0., |c| c.drive.abs())
+            }
+            ActuatorKind::Burst if !state.takes_power(j) => 0.,
+            _ => j.electricity * t.2,
+        })
         .sum();
     let air: f32 = rig
         .joints
@@ -108,14 +121,7 @@ pub(crate) fn motors_for(
         .zip(&targets)
         .map(|(j, t)| j.air * t.2)
         .sum();
-    let e = if electric > 0. && rig.electrical.max_rate <= 0. {
-        0.
-    } else if electric > 0.0 {
-        rig.electrical
-            .consume(electric.min(rig.electrical.max_rate), dt)
-    } else {
-        f32::from(rig.electrical.remaining > 0.0 && rig.electrical.max_rate > 0.0)
-    };
+    let e = rig.electrical.power(electric, dt);
     let a = if air > 0. && rig.pneumatic.max_rate <= 0. {
         0.
     } else if air > 0.0 {
@@ -144,6 +150,9 @@ pub(crate) fn motors_for(
             && !(spec.kind == ActuatorKind::Burst && fraction <= 0.5);
         let supply = if !has_control || !enabled {
             0.0
+        } else if spec.kind == ActuatorKind::Servo {
+            // Takes power, but turns as fast with an empty battery as with a full one (4ed3c0).
+            1.0
         } else {
             (if spec.electricity > 0.0 { e } else { 1.0 }) * (if spec.air > 0.0 { a } else { 1.0 })
         };
@@ -157,7 +166,14 @@ pub(crate) fn motors_for(
             let target = position.unwrap_or(spec.start);
             let error = target - measured[*i].unwrap_or(spec.start);
             let striking = states[*i].burst_time > 0. && !states[*i].returning;
+            // Weak batteries take speed and force from a stroke (4468bc).
+            let power = if spec.kind == ActuatorKind::Burst {
+                supply
+            } else {
+                1.
+            };
             let speed = velocity.abs()
+                * power
                 * if striking {
                     tuning.strike_speed_scale
                 } else {
@@ -182,8 +198,13 @@ pub(crate) fn motors_for(
         } else if let Some(position) = position {
             data.set_motor_position(axis, position, tuning.servo_stiffness, tuning.servo_damping);
         } else {
-            data.set_motor_velocity(axis, velocity, tuning.motor_damping);
+            // Weak batteries take speed from a motor (4f59f9), not torque.
+            data.set_motor_velocity(axis, velocity * supply, tuning.motor_damping);
         }
+        let supply = match spec.kind {
+            ActuatorKind::Spin => f32::from(supply > 0.),
+            _ => supply,
+        };
         let native_torque = if burst && !states[*i].returning && activity > 0. {
             spec.burst_force * tuning.strike_force_scale
         } else {

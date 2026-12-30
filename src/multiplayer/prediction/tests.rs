@@ -401,6 +401,51 @@ fn native_prediction_history_is_bounded_and_old_checkpoint_recovers() {
 
 #[test]
 #[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
+fn native_prediction_ends_the_power_of_a_stroke_with_the_host() {
+    // BackSlash's batteries can't feed its flipper and four drive motors at once.
+    let (source, initial) = source("BackSlash");
+    let mut host = Scene::new(source.clone()).unwrap();
+    host.restore(&initial).unwrap();
+    let mut p = Prediction::default();
+    let mut stats = Stats::default();
+    p.confirm(Some(source), &initial, 0, &mut stats).unwrap();
+    let mut frames = VecDeque::new();
+    let (mut short, mut moving) = (0, 0);
+    for step in 1..=240 {
+        let document = host.robot().document.as_ref().unwrap();
+        let keys = document.controllers.iter().flat_map(|c| &c.keys);
+        let pressed = |key: &Vec<i32>| match key.get(key.len().saturating_sub(2)) {
+            Some(17) => true,
+            Some(57) => (60..70).contains(&step),
+            _ => false,
+        };
+        let levels = keys.map(|key| if pressed(key) { 255 } else { 0 });
+        p.advance(levels.collect(), &mut stats);
+        host.step(p.pending.back().unwrap());
+        // Every frame puts the client back by 24 steps, also into the middle of the stroke.
+        frames.push_back(frame(&host, step, step));
+        if frames.len() > 24 {
+            let late = frames.pop_front().unwrap();
+            p.confirm(None, &late, 0, &mut stats).unwrap();
+        }
+        let client = p.scene.as_ref().unwrap();
+        assert_eq!(client.robot().thrust, host.robot().thrust, "step {step}");
+        let charge = [client, &host].map(|scene| scene.checkpoint(step).energy);
+        assert!((charge[0] - charge[1]).abs() < 0.5, "{charge:?}");
+        let full = host
+            .robot()
+            .thrust
+            .iter()
+            .fold(0_f32, |a, b| a.max(b.abs()));
+        short += usize::from(step > 2 && full < 0.9 * 1_960.);
+        moving += usize::from(host.robot().states.iter().any(|s| s.burst_time > 0.));
+    }
+    assert!((71..=72).contains(&short), "{short} steps with less power");
+    assert!(moving > 90, "{moving} steps with a moving weapon");
+}
+
+#[test]
+#[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
 fn native_prediction_rebuild_keeps_authoritative_detachment_and_hp() {
     use bevy::ecs::system::RunSystemOnce;
     use bevy_rapier3d::prelude::*;

@@ -248,7 +248,8 @@ pub fn build(
                         friction: 0.,
                         limits: [-0.6, 0.6],
                     };
-                    pivot.electricity *= 0.1;
+                    // Only its wheel takes power, not turning it aside.
+                    pivot.electricity = 0.;
                     rig.joints.push(pivot);
                     // A steering unit has one number in `power`: the force that pushes its
                     // wheels (4f6700). Spin motors have their speed there.
@@ -261,7 +262,6 @@ pub fn build(
                         friction: 0.,
                         limits: [0., 0.],
                     };
-                    spec.electricity *= 0.9;
                 }
                 rig.joints.push(spec);
                 false
@@ -347,6 +347,15 @@ pub fn build(
         rig.pneumatic.capacity += scalar(d, "airtotal").max(0.0);
         rig.pneumatic.max_rate += scalar(d, "airmaxinoutrate").max(0.0);
         rig.control_board |= robot.components[i].class == "ControlBoard";
+    }
+    // A spin motor or a steering unit wants 100 a second, whatever its part file says (4f59c0,
+    // 4f6cd0). A steering unit can have two wheels, and each of them is a joint here.
+    for i in 0..rig.joints.len() {
+        let of = rig.joints[i].component;
+        let spins = |j: &&RigJoint| j.component == of && j.kind == ActuatorKind::Spin;
+        if spins(&&rig.joints[i]) {
+            rig.joints[i].electricity = 100. / rig.joints.iter().filter(spins).count() as f32;
+        }
     }
     // Split existing hub/wheel mass across the two hinge bodies. A nearly
     // massless knuckle makes an impulse solver ill-conditioned; preserve the

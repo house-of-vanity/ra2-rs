@@ -56,7 +56,10 @@ pub struct Rig {
 pub struct Reservoir {
     pub capacity: f32,
     pub remaining: f32,
+    /// Rate the sources deliver in their present condition.
     pub max_rate: f32,
+    /// Rate they deliver undamaged. They also drain at it.
+    pub rated: f32,
 }
 impl Reservoir {
     pub fn fraction(&self) -> f32 {
@@ -73,6 +76,21 @@ impl Reservoir {
         let rate = demand.min(self.max_rate).min(self.remaining / dt.max(1e-6));
         self.remaining = (self.remaining - rate * dt).max(0.0);
         (rate / demand).clamp(0.0, 1.0)
+    }
+    /// Runs motors that together want `demand` a second. Returns the share of their command that they
+    /// get: all of it, or as much as the batteries give, but at least a quarter (4dc6bf). A battery
+    /// gives less the emptier it is (4b4108), so it never runs out.
+    pub fn power(&mut self, demand: f32, dt: f32) -> f32 {
+        let output = self.max_rate * self.fraction();
+        if demand <= 0. || output <= 0. {
+            return f32::from(output > 0.);
+        }
+        let share = output / demand;
+        let power = share.clamp(0.25, 1.);
+        let used = if share < 1. { power } else { share.recip() };
+        let used = used * self.rated * self.fraction() * dt;
+        self.remaining = (self.remaining - used).max(0.);
+        power
     }
     pub fn refill(&mut self) {
         self.remaining = self.capacity;
@@ -319,8 +337,7 @@ impl ActuatorState {
             }
             ActuatorKind::Burst | ActuatorKind::BurstPiston => {
                 if command.fire && self.burst_time <= 0.0 {
-                    self.burst_time =
-                        1.5 + (joint.stop - joint.start).abs() / joint.return_speed.max(0.1);
+                    self.burst_time = burst_length(joint);
                     self.returning = false;
                 }
                 if self.burst_time > 0.0 {
@@ -337,9 +354,7 @@ impl ActuatorState {
                         }
                     }
                     // Return even if a weapon is pinned against an obstacle.
-                    if self.burst_time
-                        < 0.5 + (joint.stop - joint.start).abs() / joint.return_speed.max(0.1)
-                    {
+                    if self.burst_time < 0.5 + way_back(joint) {
                         self.returning = true;
                     }
                 }
@@ -375,17 +390,99 @@ impl ActuatorState {
             ActuatorKind::Passive => (None, 0.0, 0.0),
         }
     }
+    /// Does a stroke take power in the step just made? Only in its first 0.6 s (446916, 446d98). The
+    /// way back is free.
+    pub fn takes_power(&self, joint: &RigJoint) -> bool {
+        burst_length(joint) - self.burst_time < 0.6
+    }
+}
+/// Seconds in which a stroke and its way back are over at the latest.
+fn burst_length(joint: &RigJoint) -> f32 {
+    1.5 + way_back(joint)
+}
+fn way_back(joint: &RigJoint) -> f32 {
+    (joint.stop - joint.start).abs() / joint.return_speed.max(0.1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn battery(charge: f32) -> Reservoir {
+        Reservoir {
+            capacity: 24_000.,
+            remaining: charge * 24_000.,
+            max_rate: 400.,
+            rated: 400.,
+        }
+    }
+    #[test]
+    fn a_battery_at_full_throttle_fades_as_in_the_running_original() {
+        // Razor, whose four motors want all that its battery gives.
+        let mut battery = battery(1.);
+        let mut seconds = 0.;
+        for (until, recorded) in [(10., 0.857), (30., 0.667), (60., 0.500)] {
+            let mut power = 0.;
+            while seconds < until {
+                power = battery.power(400., 1. / 120.);
+                seconds += 1. / 120.;
+            }
+            assert!((power - recorded).abs() < 0.001, "{power} after {until} s");
+        }
+    }
+    #[test]
+    fn a_nearly_empty_battery_still_gives_a_quarter_of_the_power() {
+        // Charge, power and use a second, with the charge set in the original's memory.
+        for (charge, power, used) in [
+            (0.3, 0.3, 36.),
+            (0.2, 0.25, 20.),
+            (0.1, 0.25, 10.),
+            (0.02, 0.25, 2.),
+            (0., 0., 0.),
+        ] {
+            let mut battery = battery(charge);
+            let before = battery.remaining;
+            assert!((battery.power(400., 0.01) - power).abs() < 0.001);
+            assert!((before - battery.remaining - used * 0.01).abs() < 0.01);
+        }
+    }
+    #[test]
+    fn a_strong_battery_gives_what_is_wanted() {
+        let mut battery = battery(1.);
+        assert_eq!(battery.power(100., 1.), 1.);
+        assert_eq!(battery.remaining, 23_900.);
+        assert_eq!(battery.power(0., 1.), 1.);
+        assert_eq!(battery.remaining, 23_900.);
+    }
+    #[test]
+    fn a_damaged_battery_gives_less_and_drains_as_fast() {
+        let mut battery = battery(1.);
+        battery.max_rate = 200.;
+        assert_eq!(battery.power(400., 1.), 0.5);
+        assert_eq!(battery.remaining, 23_800.);
+        // Even when it is enough, as much is lost as the damage takes from the output.
+        battery.refill();
+        assert_eq!(battery.power(100., 1.), 1.);
+        assert_eq!(battery.remaining, 23_800.);
+    }
+    #[test]
+    fn a_battery_that_is_empty_within_a_step_holds_nothing_afterwards() {
+        let mut battery = Reservoir {
+            capacity: 1.,
+            remaining: 1.,
+            max_rate: 400.,
+            rated: 400.,
+        };
+        assert_eq!(battery.power(400., 0.01), 1.);
+        assert_eq!(battery.remaining, 0.);
+        assert_eq!(battery.power(400., 0.01), 0.);
+    }
     #[test]
     fn reservoir_limits_rate_and_depletion() {
         let mut r = Reservoir {
             capacity: 10.0,
             remaining: 10.0,
             max_rate: 3.0,
+            rated: 3.0,
         };
         assert_eq!(r.consume(6.0, 2.0), 0.5);
         assert_eq!(r.remaining, 4.0);
@@ -487,6 +584,32 @@ mod actuator_tests {
         assert_eq!(s.step(&j, Command::default(), 0.01, Some(1.0)).0, Some(0.0));
         s.step(&j, Command::default(), 0.01, Some(0.0));
         assert_eq!(s.burst_time, 0.0);
+    }
+    #[test]
+    fn a_stroke_takes_power_for_its_first_tenths_only() {
+        let joint = joint(ActuatorKind::Burst);
+        // The weapon is pinned, so that the stroke and its way back take as long as they can.
+        let stroke = |again: bool| {
+            let mut state = ActuatorState::default();
+            let mut powered = vec![];
+            for step in 0..240 {
+                // Another press during the stroke changes nothing.
+                let fire = step == 0 || again && step % 15 == 0 && step < 150;
+                let command = Command {
+                    fire,
+                    ..Default::default()
+                };
+                state.step(&joint, command, 1. / 120., Some(0.5));
+                powered.push((state.takes_power(&joint), state.burst_time > 0.));
+            }
+            powered
+        };
+        let once = stroke(false);
+        assert_eq!(once, stroke(true));
+        let steps = once.iter().take_while(|(powered, _)| *powered).count();
+        assert!((71..=72).contains(&steps), "{steps}");
+        assert!(once[steps..].iter().all(|(powered, _)| !powered));
+        assert!(once.iter().filter(|(_, moving)| *moving).count() > 170);
     }
 }
 #[cfg(test)]

@@ -2444,3 +2444,161 @@ fn crush_hammer_contact_does_not_mirror_hp_into_the_tool() {
             .any(|n| n.source == Some(0))
     );
 }
+
+/// A robot of the original in the garage, two seconds after it was put down.
+fn standing(path: &str) -> (App, RobotDefinition) {
+    let (mut app, robot) = native_garage(path);
+    for _ in 0..240 {
+        app.update();
+    }
+    (app, robot)
+}
+fn battery(app: &mut App) -> Mut<'_, arena_core::mechanism::Reservoir> {
+    let garage = app.world_mut().resource_mut::<Garage>();
+    garage.map_unchanged(|g| &mut g.rig.as_mut().unwrap().electrical)
+}
+
+#[test]
+#[ignore = "requires a local RA2 installation"]
+fn weak_batteries_slow_the_wheels_as_in_the_original() {
+    let (mut app, robot) = standing("AI/Team10/Bot1.bot");
+    press_native_keys(&mut app, &robot, &[17]);
+    // Charge of Razor's battery and the push of each wheel, set and read in the original's memory.
+    for (charge, push) in [(0.3989, 764.), (0.2994, 568.), (0.1, 490.), (0., 0.)] {
+        battery(&mut app).remaining = charge * 24_000.;
+        app.update();
+        let garage = app.world().resource::<Garage>();
+        assert!(
+            garage.thrust.iter().all(|t| t.abs() == push),
+            "{charge}: {:?}",
+            garage.thrust
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a local RA2 installation"]
+fn a_damaged_battery_slows_the_wheels() {
+    // In a match of the original, Razor's battery had 358.2 of 400 HP left and gave 94.8 %.
+    let (mut app, robot) = standing("AI/Team10/Bot1.bot");
+    press_native_keys(&mut app, &robot, &[17]);
+    let mut garage = app.world_mut().resource_mut::<Garage>();
+    let mut supplies = garage.damage.supplies.iter();
+    let battery = supplies.find(|s| s.electricity > 0.).unwrap().component;
+    let part = &mut garage.damage.health.parts[battery];
+    part.current = part.maximum * 358.2 / 400.;
+    app.update();
+    let garage = app.world().resource::<Garage>();
+    // Whole per cents of 1960 N.
+    assert!(
+        garage.thrust.iter().all(|t| t.abs() == 1_842.),
+        "{:?}",
+        garage.thrust
+    );
+}
+
+#[test]
+#[ignore = "requires a local RA2 installation"]
+fn a_robot_with_strong_motors_does_not_stop_after_a_minute() {
+    // EMERGENCY turned on the spot for 80 s in the original. It used 400 a second.
+    let (mut app, robot) = standing("AI/Team5/Bot2.bot");
+    press_native_keys(&mut app, &robot, &[30]);
+    let full = battery(&mut app).remaining;
+    for _ in 0..75 * 120 {
+        app.update();
+    }
+    let used = full - battery(&mut app).remaining;
+    let hull = app.world().resource::<Garage>().bodies[0];
+    let turn = app.world().get::<Velocity>(hull).unwrap().angular.y;
+    println!("used {used:.0}, turns {turn:.1} rad/s");
+    // A little more, because turning costs the batteries some health.
+    assert!((30_000. ..30_300.).contains(&used), "{used}");
+    assert!(turn.abs() > 8., "{turn}");
+}
+
+#[test]
+#[ignore = "requires a local RA2 installation"]
+fn turning_wheels_aside_takes_no_power() {
+    // A only turns Sentinel's front wheels. W drives them, too: two motors and one steering unit.
+    for (key, wanted) in [(30, 0.), (17, 300.)] {
+        let (mut app, robot) = standing("AI/Team0/Bot2.bot");
+        press_native_keys(&mut app, &robot, &[key]);
+        let before = battery(&mut app).remaining;
+        for _ in 0..120 {
+            app.update();
+        }
+        let used = before - battery(&mut app).remaining;
+        assert!((used - wanted).abs() < 0.1, "{key}: {used}");
+    }
+}
+
+#[test]
+#[ignore = "requires a local RA2 installation"]
+fn a_lost_battery_takes_its_charge_along() {
+    // Mud Runner has two alike.
+    let (mut app, _) = standing("AI/Team2/Bot1.bot");
+    battery(&mut app).remaining = 24_000.;
+    let mut garage = app.world_mut().resource_mut::<Garage>();
+    let lost = garage.damage.supplies.iter();
+    let mut lost = lost.filter(|s| s.electricity > 0.).map(|s| s.component);
+    let lost = lost.next_back().unwrap();
+    garage.damage.pending.push((lost, 1_000., Vec3::ZERO));
+    for _ in 0..4 {
+        app.update();
+    }
+    let battery = *battery(&mut app);
+    assert_eq!((battery.capacity, battery.max_rate), (24_000., 400.));
+    assert_eq!(battery.remaining, 12_000.);
+}
+
+#[test]
+#[ignore = "requires a local RA2 installation"]
+fn weak_batteries_slow_weapons_but_not_servos() {
+    use bevy_rapier3d::rapier::dynamics::JointAxis;
+    // Speed and force of the motors of Berserker's axe, BackSlash's flipper and Forkie's fork. In
+    // the original the axe settles at 13.9 rad/s, and at 5.0 with a twentieth of the charge. The
+    // fork turns as fast with an empty battery as with a full one.
+    for (path, key, kind, charge, left) in [
+        (
+            "AI/Team10/Bot0.bot",
+            57,
+            ActuatorKind::Spin,
+            0.05,
+            (0.25, 1.),
+        ),
+        (
+            "AI/Team8/Bot1.bot",
+            57,
+            ActuatorKind::Burst,
+            0.05,
+            (0.25, 0.25),
+        ),
+        (
+            "Teams/Team0/Bot3.bot",
+            19,
+            ActuatorKind::Servo,
+            0.,
+            (1., 1.),
+        ),
+    ] {
+        let [full, weak] = [1., charge].map(|charge| {
+            let (mut app, robot) = standing(path);
+            press_native_keys(&mut app, &robot, &[key]);
+            let mut battery = battery(&mut app);
+            battery.remaining = battery.capacity * charge;
+            app.update();
+            let garage = app.world().resource::<Garage>();
+            let mut joints = garage.rig.as_ref().unwrap().joints.iter();
+            let wheels = |body: usize| &garage.damage.bodies[body].wheels;
+            let joint = joints.find(|j| j.kind == kind && wheels(j.child).is_empty());
+            let tool = garage.bodies[joint.unwrap().child];
+            let data = &app.world().get::<ImpulseJoint>(tool).unwrap().data;
+            let motor = data.as_ref().raw.motor(JointAxis::AngX).unwrap();
+            (motor.target_vel, motor.max_force)
+        });
+        println!("{path}: {full:?}, on a weak battery {weak:?}");
+        assert!(full.0 != 0. && full.1 > 0.);
+        assert!((weak.0 / full.0 - left.0).abs() < 0.001);
+        assert!((weak.1 / full.1 - left.1).abs() < 0.001);
+    }
+}

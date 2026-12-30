@@ -443,6 +443,14 @@ pub(crate) fn detach(
         return;
     }
     garage.damage.detached_roots.push(root);
+    if let Some(rig) = &mut garage.rig {
+        // Every battery has a charge of its own, and takes it along.
+        let kept = garage.damage.supplies.iter();
+        let kept = kept.filter(|s| garage.damage.health.operational(s.component));
+        let kept: f32 = kept.map(|s| s.electricity).sum();
+        rig.electrical.remaining *= kept / rig.electrical.capacity.max(1.);
+        rig.electrical.capacity = kept;
+    }
     let owner = garage
         .rig
         .as_ref()
