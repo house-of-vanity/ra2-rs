@@ -71,7 +71,8 @@ pub(crate) struct State {
     pub supplies: Vec<Supply>,
     /// Other damage sources (hazards, scripted weapons) use the same HP path.
     pub pending: Vec<(usize, f32, Vec3)>,
-    /// Credited attacker (PLACEHOLDER for recoil/environment), hit part, applied HP, position.
+    /// Robot on the other side of the contact (PLACEHOLDER for anything else), hit part, damage,
+    /// position. A part counts at most the HP it had left (45f2b0), the chassis the whole hit (44f370).
     pub impacts: Vec<(Entity, usize, f32, Vec3)>,
     pub bodies: Vec<BodyParts>,
     pub fragments: Vec<Entity>,
@@ -224,7 +225,7 @@ pub(crate) fn contacts(
         let mut touching = BTreeSet::new();
         // One physical impact against one surface, independent of the number of
         // wheels, compound children, contact points and arena triangles involved.
-        let mut hits = BTreeMap::<(Entity, [i8; 3]), (usize, f32, Vec3, Vec3, Entity)>::new();
+        let mut hits = BTreeMap::<(Entity, [i8; 3]), (usize, f32, Vec3, Vec3)>::new();
         for pair in simulation
             .contact_pairs(colliders, rigid_bodies)
             .filter(|p| p.has_any_active_contact())
@@ -254,8 +255,6 @@ pub(crate) fn contacts(
                     let velocity_a = va.velocity(p);
                     let velocity_b = vb.velocity(p);
                     let speed = (velocity_a - velocity_b).dot(n).max(0.);
-                    let initiators =
-                        arena_core::match_rules::impact_initiators(velocity_a, velocity_b, n);
                     // Include speculative/CCD contacts reached during this step.
                     if contact.dist() > speed * dt + 0.005 {
                         continue;
@@ -311,20 +310,9 @@ pub(crate) fn contacts(
                         let key = (sources.get(&other).copied().unwrap_or(other), sector);
                         touching.insert(key);
                         if amount > 0.5 && !garage.damage.touching.contains(&key) {
-                            let credited = if initiators[usize::from(entity == a)] {
-                                key.0
-                            } else {
-                                Entity::PLACEHOLDER
-                            };
-                            let hit = hits.entry(key).or_insert((
-                                solid.component,
-                                0.,
-                                p,
-                                outward,
-                                credited,
-                            ));
+                            let hit = hits.entry(key).or_insert((solid.component, 0., p, outward));
                             if amount > hit.1 {
-                                *hit = (solid.component, amount, p, outward, credited);
+                                *hit = (solid.component, amount, p, outward);
                             }
                         }
                     }
@@ -361,11 +349,13 @@ pub(crate) fn contacts(
                 }
             }
         }
-        for ((_, _), (component, amount, point, normal, credited)) in hits {
+        for ((other, _), (component, amount, point, normal)) in hits {
             let received = garage.damage.health.received;
             // Native 45f2b0 changes the hit component's HP. A mount transmits
             // physical impulse, not an invented 50% damage tax to the chassis.
-            let source = source_ids.get(&credited).copied();
+            // The other robot gets the points, whoever moved (414d80). Loose parts belong to nobody.
+            let source = source_ids.get(&other).copied();
+            let credited = source.map_or(Entity::PLACEHOLDER, |_| other);
             let event = garage
                 .damage
                 .health
@@ -390,10 +380,11 @@ pub(crate) fn contacts(
             }
             let applied = garage.damage.health.received - received;
             if applied > 0. {
+                let damage = if component == 0 { amount } else { applied };
                 garage
                     .damage
                     .impacts
-                    .push((credited, component, applied, point));
+                    .push((credited, component, damage, point));
             }
         }
         let count = garage.damage.impacts.len();

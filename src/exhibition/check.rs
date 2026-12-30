@@ -412,8 +412,8 @@ fn run(world: &mut World, mut check: Local<Check>) {
                 "Collision did not dent the chassis"
             );
             assert!(
-                session.score[1] < session.score[0] * 0.25,
-                "AFK recoil mirrored attacker points: {:?}",
+                session.score[1] <= session.robots[0].damage.health.received,
+                "A standing robot scores more than its attacker lost: {:?}",
                 session.score
             );
             let numbers = &world.resource::<legacy_ui::State>().floating_text;

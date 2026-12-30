@@ -58,7 +58,8 @@ pub fn resolve(
         if active[i] {
             let side = sides.entry(mode.side(i)).or_default();
             side.0 |= !dead[i];
-            side.1 += points[i];
+            // A partner that is out adds none of its points (418770).
+            side.1 += if dead[i] { 0. } else { points[i] };
         }
     }
     let alive = sides
@@ -99,15 +100,6 @@ pub fn deathmatch(defeated: [bool; 2], points: [f32; 2], time_expired: bool) -> 
         }),
         _ => None,
     }
-}
-/// Contact direction is A -> B. A passive target is not automatically an
-/// attacker merely because the collision also damaged the incoming weapon.
-/// The native engine supplies an attacker in its hit event; Rapier does not,
-/// so closing point motion is our approximation of that event's provenance.
-pub fn impact_initiators(a: crate::Vec3, b: crate::Vec3, normal: crate::Vec3) -> [bool; 2] {
-    let closing = [a.dot(normal).max(0.), (-b).dot(normal).max(0.)];
-    let dominant = closing[0].max(closing[1]);
-    closing.map(|v| v > 0.25 && v >= dominant * 0.5)
 }
 /// The original score accumulator stores integers, truncating positive hit HP.
 pub fn damage_points(applied_hp: f32) -> f32 {
@@ -167,28 +159,17 @@ mod tests {
         );
     }
     #[test]
-    fn strike_provenance_does_not_mirror_recoil_into_opponent_points() {
-        use crate::Vec3;
+    fn a_partner_that_is_out_adds_no_points_when_time_runs_out() {
+        let resolve = |dead| resolve(Mode::Teams, [true; 4], dead, [50., 0., 0., 40.], true);
+        assert_eq!(resolve([false; 4]), Some([true, true, false, false]));
         assert_eq!(
-            impact_initiators(Vec3::X * 8., Vec3::ZERO, Vec3::X),
-            [true, false]
+            resolve([true, false, false, false]),
+            Some([false, false, true, true])
         );
-        assert_eq!(
-            impact_initiators(Vec3::ZERO, Vec3::NEG_X * 8., Vec3::X),
-            [false, true]
-        );
-        assert_eq!(
-            impact_initiators(Vec3::X * 8., Vec3::X * 3., Vec3::X),
-            [true, false]
-        );
-        assert_eq!(
-            impact_initiators(Vec3::X * 8., Vec3::NEG_X * 8., Vec3::X),
-            [true, true]
-        );
-        assert_eq!(
-            impact_initiators(Vec3::ZERO, Vec3::ZERO, Vec3::X),
-            [false; 2]
-        );
+        assert_eq!(resolve([true, false, false, true]), Some([false; 4]));
+    }
+    #[test]
+    fn points_are_whole_hit_points() {
         assert_eq!(damage_points(12.9), 12.);
         assert_eq!(damage_points(0.9), 0.);
         assert_eq!(damage_points(f32::NAN), 0.);

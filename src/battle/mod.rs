@@ -11,6 +11,8 @@ mod camera;
 mod hazards;
 mod immobility;
 mod immobility_marker;
+#[cfg(test)]
+mod points_tests;
 pub(crate) mod ui;
 use crate::content::{arenas::Arena, robots::Entry};
 use crate::{
@@ -622,7 +624,9 @@ pub(crate) fn step(
             }
             if s.mode != Mode::KingOfHill {
                 for (index, amount, victim) in scored {
+                    // A robot that is out gives no points, but still scores (4175b0).
                     if index < 4
+                        && !s.eliminated[victim]
                         && (s.mode != Mode::Teams || s.mode.side(index) != s.mode.side(victim))
                     {
                         s.score[index] += amount;
