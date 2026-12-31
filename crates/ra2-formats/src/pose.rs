@@ -21,8 +21,53 @@ pub struct FrozenRobot {
 /// Convert display/proxy geometry into the master body's rigid frame. Native
 /// component geometry is attached to that body; its export TM is not a second
 /// body rotation. Attachment records already describe connector-local frames.
-/// Preserve mesh scale and source vertices/UVs. Scene imports do not use this.
 pub fn bind_model(model: &Model, definition: &ComponentDefinition) -> Option<Model> {
+    let mut bound = bind_to_master(model, definition);
+    let source = bound.as_ref().unwrap_or(model);
+    let mut placements = Vec::new();
+    for parent in &source.bodies {
+        let children = parent.children.iter().filter_map(|body| {
+            let node = source
+                .object(&body.name)
+                .or_else(|| source.object(collision_mesh(body)))?;
+            Some((body, node.transform))
+        });
+        for (body, frame) in std::iter::once((parent, parent.transform)).chain(children) {
+            let transform = rigid_frame(frame);
+            let display = if body.use_display_proxy {
+                &body.display_proxy
+            } else {
+                &body.name
+            };
+            let collision = collision_mesh(body);
+            for (index, object) in source.objects.iter().enumerate() {
+                if (object.name == *display || object.name == collision)
+                    && object.transform != transform
+                {
+                    placements.push((index, transform));
+                }
+            }
+        }
+    }
+    for (index, transform) in placements {
+        bound.get_or_insert_with(|| model.clone()).objects[index].transform = transform;
+    }
+    bound
+}
+
+fn collision_mesh(body: &Body) -> &str {
+    match body.geometry {
+        CollisionGeometry::TriangleMeshProxy | CollisionGeometry::Other(6) => &body.proxy,
+        _ => &body.name,
+    }
+}
+
+fn rigid_frame(transform: Mat4) -> Mat4 {
+    let (_, rotation, translation) = transform.to_scale_rotation_translation();
+    Mat4::from_rotation_translation(rotation.normalize(), translation)
+}
+
+fn bind_to_master(model: &Model, definition: &ComponentDefinition) -> Option<Model> {
     let bodies = model.all_bodies();
     let master = if definition.value("master").is_empty() {
         model
@@ -41,10 +86,7 @@ pub fn bind_model(model: &Model, definition: &ComponentDefinition) -> Option<Mod
             .copied()
             .find(|b| b.name.eq_ignore_ascii_case(definition.value("master")))
     }?;
-    // Scale belongs to the mesh, not the rigid mounting frame. In particular the
-    // shipped long round extender has a non-unit master-node Y scale.
-    let (_, rotation, translation) = master.transform.to_scale_rotation_translation();
-    let frame = Mat4::from_rotation_translation(rotation.normalize(), translation);
+    let frame = rigid_frame(master.transform);
     if frame.abs_diff_eq(Mat4::IDENTITY, 0.00001) {
         return None;
     }
@@ -285,9 +327,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn component_geometry_uses_master_frame_without_changing_connectors_or_source_data() {
-        let frame = Mat4::from_rotation_x(0.7) * Mat4::from_translation(Vec3::new(0.2, 0.3, 0.4));
+    fn model_with_proxy(frame: Mat4) -> Model {
         let mut model = Model::default();
         model.bodies.push(Body {
             name: "master".into(),
@@ -318,6 +358,13 @@ mod tests {
                 uv_channels: Default::default(),
             });
         }
+        model
+    }
+
+    #[test]
+    fn component_geometry_uses_master_frame_without_changing_connectors_or_source_data() {
+        let frame = Mat4::from_rotation_x(0.7) * Mat4::from_translation(Vec3::new(0.2, 0.3, 0.4));
+        let mut model = model_with_proxy(frame);
         model.attachments.push(Attachment {
             name: "input".into(),
             transform: Mat4::from_translation(Vec3::Z),
@@ -347,11 +394,68 @@ mod tests {
         assert_eq!(model.objects[0].transform, frame);
         assert!(bind_model(&posed, &ComponentDefinition::parse("master=master")).is_none());
 
-        // A stretched export must keep both its actual dimensions and sockets.
         let mut stretched = model.clone();
         stretched.bodies[0].transform = Mat4::from_scale(Vec3::new(1.0, 1.7704918, 1.0));
         stretched.objects[0].transform = stretched.bodies[0].transform;
-        assert!(bind_model(&stretched, &ComponentDefinition::parse("master=master")).is_none());
+        let definition = ComponentDefinition::parse("master=master");
+        let posed = bind_model(&stretched, &definition).unwrap_or_else(|| stretched.clone());
+        assert_eq!(posed.objects[0].transform, Mat4::IDENTITY);
+        assert_eq!(
+            posed.attachments[0].transform,
+            stretched.attachments[0].transform
+        );
+        assert!(bind_model(&posed, &definition).is_none());
+    }
+
+    #[test]
+    fn display_override_follows_the_body_even_when_collision_uses_the_body_name() {
+        let mut model = model_with_proxy(Mat4::IDENTITY);
+        model.bodies[0].use_display_proxy = true;
+        model.bodies[0].display_proxy = "proxy".into();
+        let posed = bind_model(&model, &ComponentDefinition::parse("")).unwrap_or(model);
+        assert_eq!(posed.objects[1].transform, Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn pole_spike_collision_uses_the_blade_frame_even_when_the_node_fits_better() {
+        let mut spike = model_with_proxy(Mat4::IDENTITY);
+        spike.bodies[0].geometry = CollisionGeometry::TriangleMeshProxy;
+        spike.objects[1].transform =
+            Mat4::from_translation(Vec3::new(-0.059453007, -0.04001384, 0.000039570084));
+        let corner = Vec3::new(-0.12412568, 0.0, 0.042065706);
+        spike.objects[1].vertices = vec![corner];
+        spike.objects[0].vertices = spike.objects[1].positions().collect();
+        let posed = bind_model(&spike, &ComponentDefinition::parse("")).unwrap_or(spike);
+        assert_eq!(posed.objects[1].positions().next().unwrap(), corner);
+    }
+
+    #[test]
+    fn top_level_meshes_follow_their_own_body_and_nested_meshes_follow_the_named_node() {
+        let mut model = model_with_proxy(Mat4::IDENTITY);
+        model.bodies[0].geometry = CollisionGeometry::Other(6);
+        let frame = Mat4::from_translation(Vec3::Y);
+        model.bodies[0].transform = frame;
+        model.bodies.push(Body {
+            name: "mount".into(),
+            transform: Mat4::IDENTITY,
+            ..model.bodies[0].clone()
+        });
+        model.bodies[1].proxy.clear();
+        let definition = ComponentDefinition::parse("master=mount");
+        let posed = bind_model(&model, &definition).unwrap_or_else(|| model.clone());
+        assert!(posed.objects.iter().all(|o| o.transform == frame));
+        assert!(bind_model(&posed, &definition).is_none());
+
+        let child = model.bodies.remove(0);
+        model.bodies[0].children.push(child);
+        let group = Mat4::from_translation(-Vec3::Z * 0.0014625682);
+        model.bodies[0].transform = group;
+        let node = Mat4::from_translation(Vec3::Z * 0.0014625621);
+        model.objects[0].transform = node * Mat4::from_scale(Vec3::splat(0.5));
+        let posed = bind_model(&model, &definition).unwrap_or(model);
+        let relative = group.inverse() * node;
+        assert!(posed.objects.iter().all(|o| o.transform == relative));
+        assert!(bind_model(&posed, &definition).is_none());
     }
 
     #[test]
