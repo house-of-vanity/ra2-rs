@@ -17,8 +17,11 @@ pub struct GarageConfig {
     pub motor_damping: f32,
     pub servo_stiffness: f32,
     pub servo_damping: f32,
-    pub strike_speed_scale: f32,
-    pub strike_force_scale: f32,
+    // Version 1 files can still contain these. Strikes follow the part files alone.
+    #[serde(rename = "strike_speed_scale")]
+    _strike_speed_scale: serde::de::IgnoredAny,
+    #[serde(rename = "strike_force_scale")]
+    _strike_force_scale: serde::de::IgnoredAny,
     pub smooth_wheel_contacts: bool,
     /// Native impact strength -> HP in this solver; independent of mesh density.
     pub impact_damage_scale: f32,
@@ -34,8 +37,8 @@ impl Default for GarageConfig {
             motor_damping: 20.0,
             servo_stiffness: 400.0,
             servo_damping: 35.0,
-            strike_speed_scale: 1.35,
-            strike_force_scale: 1.6,
+            _strike_speed_scale: serde::de::IgnoredAny,
+            _strike_force_scale: serde::de::IgnoredAny,
             smooth_wheel_contacts: true,
             impact_damage_scale: 0.25,
             wheel_drive_acceleration: 8.0,
@@ -62,8 +65,6 @@ impl Config {
             config.garage.motor_damping,
             config.garage.servo_stiffness,
             config.garage.servo_damping,
-            config.garage.strike_speed_scale,
-            config.garage.strike_force_scale,
             config.garage.impact_damage_scale,
             config.garage.wheel_drive_acceleration,
             config.garage.wheel_motor_damping,
@@ -72,5 +73,17 @@ impl Config {
             return Err("Invalid scene/robot parameters in configuration".into());
         }
         Ok(config)
+    }
+}
+
+#[test]
+fn version_one_accepts_retired_strike_settings_but_not_typos() {
+    let old =
+        "(version:1,garage:(motor_damping:12.0,strike_speed_scale:1.35,strike_force_scale:1.6))";
+    let config: Config = ron::from_str(old).unwrap();
+    assert_eq!(config.garage.motor_damping, 12.0);
+    for typo in ["strike_sped_scale", "motor_dampin"] {
+        let wrong = old.replace("strike_speed_scale", typo);
+        assert!(ron::from_str::<Config>(&wrong).is_err(), "{typo}");
     }
 }

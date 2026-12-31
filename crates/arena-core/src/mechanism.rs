@@ -318,62 +318,83 @@ impl ActuatorState {
                 (Some(self.position), 0.0, command.drive.abs())
             }
             ActuatorKind::Burst | ActuatorKind::BurstPiston => {
-                if command.fire && self.burst_time <= 0.0 {
-                    self.burst_time =
-                        1.5 + (joint.stop - joint.start).abs() / joint.return_speed.max(0.1);
-                    self.returning = false;
-                }
-                if self.burst_time > 0.0 {
-                    let target = if self.returning {
-                        joint.start
-                    } else {
-                        joint.stop
-                    };
-                    if measured.is_some_and(|p| (p - target).abs() < 0.05) {
-                        if self.returning {
-                            self.burst_time = 0.0;
-                        } else {
-                            self.returning = true;
-                        }
-                    }
-                    // Return even if a weapon is pinned against an obstacle.
-                    if self.burst_time
-                        < 0.5 + (joint.stop - joint.start).abs() / joint.return_speed.max(0.1)
-                    {
-                        self.returning = true;
-                    }
-                }
-                let active = self.burst_time > 0.0;
-                let target = if active && !self.returning {
-                    joint.stop
-                } else {
-                    joint.start
-                };
-                self.burst_time = (self.burst_time - dt).max(0.0);
-                let speed = if active && !self.returning {
-                    joint.speed
-                } else {
-                    joint.return_speed
-                };
-                let velocity = (target - measured.unwrap_or(self.position)).signum() * speed;
-                let activity = if joint.kind == ActuatorKind::BurstPiston {
-                    // Air use follows displaced piston volume, not the time spent
-                    // waiting at a stop or stalled under load.
-                    measured
-                        .map_or(0., |p| {
-                            (p - self.position).abs() / (dt.max(1e-6) * speed.max(0.1))
-                        })
-                        .clamp(0., 1.)
-                } else {
-                    f32::from(active)
-                };
-                if let Some(p) = measured {
-                    self.position = p;
-                }
-                (Some(target), velocity, activity)
+                let now = measured.unwrap_or(self.position);
+                self.stroke(joint, command.fire, dt, now)
             }
             ActuatorKind::Passive => (None, 0.0, 0.0),
         }
+    }
+    /// 446670 and 448650. A stroke lasts its whole time, however early the weapon is at its end. An
+    /// electric one is held there meanwhile. Then it returns, for as long as that takes.
+    fn stroke(
+        &mut self,
+        joint: &RigJoint,
+        fire: bool,
+        dt: f32,
+        now: f32,
+    ) -> (Option<f32>, f32, f32) {
+        /// The original looks at its weapons 30 times a second.
+        const LOOK: f32 = 1. / 30.;
+        let looks = |time: f32| (time / LOOK - 0.01).ceil();
+        let electric = joint.kind == ActuatorKind::Burst;
+        let moved = (now - self.position).abs();
+        if self.burst_time <= 0. {
+            if fire {
+                // A piston's 0.25 s start with a look, so 7 are left.
+                self.burst_time = if electric { 0.6 } else { 7. * LOOK };
+                self.returning = false;
+                self.position = joint.start;
+            }
+        } else {
+            let left = looks(self.burst_time - dt);
+            let look = left < looks(self.burst_time);
+            self.burst_time -= dt;
+            let end = if self.returning {
+                joint.start
+            } else {
+                joint.stop
+            };
+            let there = look && (end - now).abs() < 0.05;
+            if there {
+                self.position = now;
+            }
+            if self.returning && there {
+                self.returning = false;
+                self.burst_time = 0.;
+            } else if left <= 0. {
+                // On the way back, the time only counts to the next look.
+                if !self.returning {
+                    self.returning = true;
+                    self.position = joint.start;
+                }
+                self.burst_time = LOOK;
+            }
+        }
+        let striking = self.burst_time > 0. && !self.returning;
+        let way = (joint.stop - joint.start).signum();
+        let (target, velocity) = if striking {
+            (joint.stop, way * joint.speed)
+        } else {
+            (joint.start, -way * joint.return_speed)
+        };
+        let activity = if electric {
+            f32::from(striking)
+        } else {
+            // Air use follows displaced piston volume, not the time spent
+            // waiting at a stop or stalled under load.
+            if self.burst_time > 0. {
+                self.position = now;
+            }
+            (moved / (dt.max(1e-6) * velocity.abs().max(0.1))).clamp(0., 1.)
+        };
+        (Some(target), velocity, activity)
+    }
+    /// A burst weapon that stands still at `position`: at home, or at the end of an electric stroke.
+    pub fn held(&self, joint: &RigJoint) -> bool {
+        self.burst_time <= 0.
+            || (joint.kind == ActuatorKind::Burst
+                && !self.returning
+                && self.position != joint.start)
     }
 }
 
@@ -454,7 +475,7 @@ mod actuator_tests {
         }
     }
     #[test]
-    fn servo_range_and_burst_feedback_return_without_retrigger() {
+    fn a_piston_keeps_its_range() {
         let j = joint(ActuatorKind::Piston);
         let mut s = ActuatorState::default();
         for _ in 0..20 {
@@ -469,24 +490,65 @@ mod actuator_tests {
             );
         }
         assert_eq!(s.position, 1.0);
-        let j = joint(ActuatorKind::BurstPiston);
-        let mut s = ActuatorState::default();
-        assert_eq!(
-            s.step(
-                &j,
-                Command {
-                    fire: true,
+    }
+    /// Steps of 1/120 s with the weapon at `at` after so many; fires at first and then as often as told.
+    fn stroke(
+        kind: ActuatorKind,
+        steps: usize,
+        again: Option<usize>,
+        at: impl Fn(usize) -> f32,
+    ) -> Vec<(bool, bool, f32)> {
+        let joint = joint(kind);
+        let mut state = ActuatorState::default();
+        (0..steps)
+            .map(|step| {
+                let command = Command {
+                    fire: step == 0 || again.is_some_and(|n| step % n == 0),
                     ..Default::default()
-                },
-                0.01,
-                Some(0.0)
-            )
-            .0,
-            Some(1.0)
-        );
-        assert_eq!(s.step(&j, Command::default(), 0.01, Some(1.0)).0, Some(0.0));
-        s.step(&j, Command::default(), 0.01, Some(0.0));
-        assert_eq!(s.burst_time, 0.0);
+                };
+                state.step(&joint, command, 1. / 120., Some(at(step)));
+                (
+                    state.burst_time > 0. && !state.returning,
+                    state.held(&joint),
+                    state.position,
+                )
+            })
+            .collect()
+    }
+    #[test]
+    fn a_stroke_lasts_its_time_however_far_the_weapon_gets() {
+        for (kind, time) in [(ActuatorKind::Burst, 72), (ActuatorKind::BurstPiston, 28)] {
+            for reached in [0.5, 1.] {
+                let once = stroke(kind, 200, None, |step| if step < 6 { 0. } else { reached });
+                let striking = once.iter().take_while(|s| s.0).count();
+                assert!((time - 1..=time).contains(&striking), "{striking}");
+                // Not home, so not ready for another stroke. More presses change nothing.
+                assert!(once[striking..].iter().all(|s| !s.0 && !s.1));
+                let often = stroke(
+                    kind,
+                    200,
+                    Some(15),
+                    |step| if step < 6 { 0. } else { reached },
+                );
+                assert_eq!(once, often);
+            }
+        }
+    }
+    #[test]
+    fn a_weapon_is_held_at_the_end_of_an_electric_stroke_and_at_home() {
+        let at = |step| match step {
+            0..12 => 0.5,
+            12..100 => 0.98,
+            _ => 0.03,
+        };
+        let steps = stroke(ActuatorKind::Burst, 120, None, at);
+        assert!(steps[..12].iter().all(|s| !s.1));
+        assert!(steps[16..70].iter().all(|s| s.1 && s.2 == 0.98));
+        assert!(steps[73..100].iter().all(|s| !s.1));
+        assert!(steps[105..].iter().all(|s| s.1 && s.2 == 0.03));
+        let steps = stroke(ActuatorKind::BurstPiston, 120, None, at);
+        assert!(steps[..100].iter().all(|s| !s.1));
+        assert!(steps[105..].iter().all(|s| s.1));
     }
 }
 #[cfg(test)]

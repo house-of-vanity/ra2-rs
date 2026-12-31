@@ -364,6 +364,54 @@ fn native_prediction_history_is_bounded_and_old_checkpoint_recovers() {
 
 #[test]
 #[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
+fn native_prediction_keeps_a_stroke_in_step_with_the_host() {
+    // An arm and a piston. The wire carries all that a stroke needs, at any moment of it.
+    for (name, strokes) in [("Scout", 2), ("ALARM", 5)] {
+        let (source, initial) = source(name);
+        let mut host = Scene::new(source.clone()).unwrap();
+        host.restore(&initial).unwrap();
+        let mut p = Prediction::default();
+        let mut stats = Stats::default();
+        p.confirm(Some(source), &initial, 0, &mut stats).unwrap();
+        let mut frames = VecDeque::new();
+        let mut started = 0;
+        for step in 1..=240 {
+            let robot = host.robot();
+            let busy = robot.states.iter().any(|s| s.burst_time > 0.);
+            let document = robot.document.as_ref().unwrap();
+            let fires = |c: &arena_core::robot::Controller| {
+                let mut bindings = document.bindings.iter();
+                bindings.any(|b| b.controller == c.position && b.action == "Fire")
+            };
+            let level = if step % 6 < 3 { 255 } else { 0 };
+            let levels = document.controllers.iter().flat_map(|c| {
+                let level = if fires(c) { level } else { 0 };
+                vec![level; c.keys.len()]
+            });
+            p.advance(levels.collect(), &mut stats);
+            host.step(p.pending.back().unwrap());
+            started += usize::from(!busy && host.robot().states.iter().any(|s| s.burst_time > 0.));
+            // Every frame puts the client back by 24 steps.
+            frames.push_back(frame(&host, step, step));
+            if frames.len() > 24 {
+                let late = frames.pop_front().unwrap();
+                p.confirm(None, &late, 0, &mut stats).unwrap();
+            }
+            let client = p.scene.as_ref().unwrap();
+            for (a, b) in client.robot().states.iter().zip(&host.robot().states) {
+                assert_eq!((a.burst_time, a.returning), (b.burst_time, b.returning));
+            }
+            for (a, b) in client.poses().iter().zip(host.poses()) {
+                let off = Vec3::from_array(a.position).distance(Vec3::from_array(b.position));
+                assert!(off < 0.03, "{name}, step {step}: {off}");
+            }
+        }
+        assert!(started >= strokes, "{name}: {started} strokes");
+    }
+}
+
+#[test]
+#[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
 fn native_prediction_rebuild_keeps_authoritative_detachment_and_hp() {
     use bevy::ecs::system::RunSystemOnce;
     use bevy_rapier3d::prelude::*;
