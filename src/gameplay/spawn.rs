@@ -127,7 +127,9 @@ pub(crate) fn robot(
                     // has to stay.
                     if rig.joints.iter().any(|j| {
                         j.child == body_index
-                            && matches!(j.kind, ActuatorKind::Spin | ActuatorKind::Passive)
+                            && robot.components[i].parent == Some(j.component)
+                            && (j.kind == ActuatorKind::Spin
+                                || robot.components[j.component].class == "AxleMount")
                     }) {
                         let ground_reach = asset
                             .model

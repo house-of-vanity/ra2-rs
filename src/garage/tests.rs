@@ -172,6 +172,60 @@ fn native_wheel_contacts_are_smooth_for_every_wheel_variant() {
 }
 
 #[test]
+#[ignore = "requires native Scout and practice arena"]
+fn stacked_wheel_adds_mass_and_collision_but_not_a_second_tread() {
+    let (mut app, robot) = native_garage("AI/Team0/Bot0.bot");
+    let inner = robot
+        .components
+        .iter()
+        .position(|c| c.class == "Wheel")
+        .unwrap();
+    let outer = robot.components.len();
+    let mut wheel = robot.components[inner].clone();
+    wheel.parent = Some(inner);
+    wheel.parent_mount = wheel.own_mount;
+    app.world_mut()
+        .resource_mut::<Editor>()
+        .document
+        .robot
+        .components
+        .push(wheel);
+    app.update();
+
+    let world = app.world();
+    let garage = world.resource::<Garage>();
+    let body = garage.rig.as_ref().unwrap().component_bodies[inner];
+    let parts = &garage.damage.bodies[body];
+    assert!(parts.solids.iter().any(|s| s.component == outer));
+    assert!(parts.masses.iter().any(|&(i, m)| i == outer && m > 0.));
+    let tyres = world.get::<tyres::Tyres>(garage.bodies[body]).unwrap();
+    assert_eq!(tyres.0.len(), 1);
+    assert_eq!(tyres.0[0].component, inner);
+}
+
+#[test]
+#[ignore = "requires native Sentinel, Grog and practice arena"]
+fn wheels_on_steering_units_and_axle_mounts_have_treads() {
+    for (path, wheels) in [
+        ("AI/Team0/Bot2.bot", vec![3, 4, 8, 9]),
+        ("AI/Team1/Bot2.bot", vec![5, 6, 16, 17]),
+    ] {
+        let (mut app, _) = native_garage(path);
+        app.update();
+        let world = app.world();
+        let mut treads = world
+            .resource::<Garage>()
+            .bodies
+            .iter()
+            .filter_map(|&body| world.get::<tyres::Tyres>(body))
+            .flat_map(|tyres| tyres.0.iter().map(|tread| tread.component))
+            .collect::<Vec<_>>();
+        treads.sort();
+        assert_eq!(treads, wheels, "{path}");
+    }
+}
+
+#[test]
 #[ignore = "requires native C.R.U.S.H. and Scout wheel geometry"]
 fn native_wheels_rest_at_visible_tyre_height_without_polygon_colliders() {
     for path in ["Teams/Team0/Bot0.bot", "AI/Team0/Bot0.bot"] {
