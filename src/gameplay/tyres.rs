@@ -139,10 +139,13 @@ fn pass(chassis: &Chassis, wheels: &[Wheel], total: usize, gravity: f32) -> Exte
         let inverse = up.dot(inverse_inertia * up);
         result.torque_impulse -= up * (angular.dot(up) * damping / (1. + damping * inverse));
     }
-    // The ground takes any spin beyond 10 rad/s (485e04).
-    let spin = angular.length();
+    // The ground takes any spin beyond 10 rad/s (485e04). By then the original has already added
+    // the push of its step, a whole 1/60 s (522620), and the sideways grip. Two of our steps make
+    // one of its, so each takes half, but from the spin that the original sees.
+    let seen = angular + inverse_inertia * (result.torque_impulse / PASS);
+    let spin = seen.length();
     if !wheels.is_empty() && spin > 10. {
-        result.torque_impulse -= angular * ((spin - 10.) / spin * 0.1 * mass * PASS);
+        result.torque_impulse -= seen * ((spin - 10.) / spin * 0.1 * mass * PASS);
     }
     result
 }
@@ -505,8 +508,10 @@ mod tests {
                 .y
                 / DT
         };
-        assert!((spin(10.) - 2520.).abs() < 0.1);
-        let excess = 2. * 0.1 * MASS * 60.;
+        // The limit sees the spin after the push of 1/60 s.
+        let push = 2520. / 60. / 50.;
+        assert!((spin(9.) - 2520.).abs() < 0.1);
+        let excess = (2. + push) * 0.1 * MASS * 60.;
         assert!((spin(12.) - 2520. + excess).abs() < 0.1, "{}", spin(12.));
         // Without steering the wheels slow any turn, but never reverse it.
         for speed in [0.1, 5.] {
@@ -514,6 +519,21 @@ mod tests {
             let damping = pass(&turning, &wheels(0., 0.), 2, 12.).torque_impulse.y;
             assert!(damping < 0. && speed + damping / 50. > 0.);
         }
+    }
+    #[test]
+    fn a_turning_robot_settles_at_the_spin_of_the_original() {
+        // The original's step, 60 times a second: first the push, then the limit.
+        let (mut original, mut ours) = (0_f32, 0_f32);
+        for _ in 0..120 {
+            original += 2520. / 60. / 50.;
+            original -= (original - 10.).max(0.) * 0.1 * MASS / 50.;
+            for _ in 0..2 {
+                let turning = chassis(Vec3::ZERO, Vec3::Y * ours);
+                let wheels = wheels(2520., -2520.);
+                ours += pass(&turning, &wheels, 2, 12.).torque_impulse.y / 50.;
+            }
+        }
+        assert!((ours - original).abs() < 0.001, "{ours}, not {original}");
     }
     #[test]
     fn an_idle_robot_is_held_but_a_moving_one_hardly_slowed() {
