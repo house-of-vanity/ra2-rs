@@ -295,6 +295,21 @@ fn native_prediction_matrix_real_burst_and_piston_bots() {
 }
 #[test]
 #[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
+fn native_prediction_feels_no_gyroscopic_torque_either() {
+    use bevy_rapier3d::prelude::*;
+    let (source, _) = source("REVENGE");
+    let mut scene = Scene::new(source).unwrap();
+    let world = scene.app.world_mut();
+    let mut bodies = world.query::<(&RigidBody, &GyroscopicForces)>();
+    let moving = bodies
+        .iter(world)
+        .filter(|(kind, _)| **kind == RigidBody::Dynamic)
+        .inspect(|(_, torque)| assert_eq!(**torque, GyroscopicForces::disabled()))
+        .count();
+    assert!(moving > 1);
+}
+#[test]
+#[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
 fn native_prediction_replay_is_resource_safe_and_phase_reset_drops_old_fire() {
     let (source, initial) = source("Walrus");
     let mut p = Prediction::default();

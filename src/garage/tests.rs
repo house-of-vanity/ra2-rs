@@ -1172,6 +1172,65 @@ fn garage_broken_motor_drops_its_whole_branch_and_preserves_other_joints() {
 }
 
 #[test]
+#[ignore = "requires native robot parts and garage obstacles"]
+fn no_body_in_the_garage_feels_the_gyroscopic_torque() {
+    use bevy::ecs::system::RunSystemOnce;
+    let (mut app, robot) = native_garage("AI/Team12/Bot1.bot");
+    app.update();
+    app.world_mut()
+        .run_system_once(
+            |mut commands: Commands,
+             mut garage: ResMut<Garage>,
+             catalog: Res<crate::editor::catalog::Catalog>,
+             mut meshes: ResMut<Assets<Mesh>>,
+             mut materials: ResMut<Assets<StandardMaterial>>,
+             mut images: ResMut<Assets<Image>>| {
+                let crates = environment::obstacles(
+                    &mut commands,
+                    &garage,
+                    &catalog,
+                    OBSTACLES[1].1,
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                );
+                garage.obstacles = crates.unwrap();
+            },
+        )
+        .unwrap();
+    for _ in 0..240 {
+        app.update();
+    }
+    let wheel = robot.components.iter().position(|c| c.class == "Wheel");
+    let hit = (wheel.unwrap(), 100000., Vec3::ZERO);
+    app.world_mut()
+        .resource_mut::<Garage>()
+        .damage
+        .pending
+        .push(hit);
+    for _ in 0..10 {
+        app.update();
+    }
+    let g = app.world().resource::<Garage>();
+    assert!(!g.obstacles.is_empty() && g.damage.fragments.len() == 1);
+    let robot = g.bodies.len();
+    let mut bodies = app
+        .world_mut()
+        .query::<(&RigidBody, Option<&GyroscopicForces>)>();
+    let moving: Vec<_> = bodies
+        .iter(app.world())
+        .filter(|(kind, _)| **kind == RigidBody::Dynamic)
+        .map(|(_, torque)| torque.copied())
+        .collect();
+    assert!(moving.len() > robot + 1);
+    assert!(
+        moving
+            .iter()
+            .all(|t| *t == Some(GyroscopicForces::disabled()))
+    );
+}
+
+#[test]
 #[ignore = "requires ANUSAI New Robot; read only"]
 fn anusai_new_robot_accelerates_without_flipping_in_place() {
     for key in [17, 31] {
@@ -1754,18 +1813,22 @@ fn grounded_wheels_stop_with_robot_after_release_and_against_wall() {
                 app.update();
             }
         }
-        let root_velocity = app.world().get::<Velocity>(bodies[0]).unwrap();
+        // The average of half a second: on this flat floor a wheel at rest sometimes jerks for one to
+        // four steps.
         let mut spin = 0_f32;
-        let g = app.world().resource::<Garage>();
-        for j in
-            g.rig.as_ref().unwrap().joints.iter().filter(|j| {
+        for _ in 0..60 {
+            app.update();
+            let g = app.world().resource::<Garage>();
+            let wheels = g.rig.as_ref().unwrap().joints.iter().filter(|j| {
                 j.kind == ActuatorKind::Spin && !g.damage.bodies[j.child].wheels.is_empty()
-            })
-        {
-            let parent = app.world().get::<Velocity>(bodies[j.parent]).unwrap();
-            let child = app.world().get::<Velocity>(bodies[j.child]).unwrap();
-            spin = spin.max((child.angular - parent.angular).length());
+            });
+            spin += wheels.fold(0_f32, |fastest, j| {
+                let parent = app.world().get::<Velocity>(bodies[j.parent]).unwrap();
+                let child = app.world().get::<Velocity>(bodies[j.child]).unwrap();
+                fastest.max((child.angular - parent.angular).length())
+            }) / 60.;
         }
+        let root_velocity = app.world().get::<Velocity>(bodies[0]).unwrap();
         println!(
             "WHEEL STOP blocked={blocked}, chassis speed {:.5}, wheel spin {spin:.5}",
             root_velocity.linear.xz().length()

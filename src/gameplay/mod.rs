@@ -4,6 +4,8 @@ pub(crate) mod damage;
 pub(crate) mod drive;
 pub(crate) mod mass;
 pub(crate) mod numbers;
+#[cfg(test)]
+mod rigid_tests;
 pub(crate) mod spawn;
 pub(crate) mod surface;
 pub(crate) mod tyres;
