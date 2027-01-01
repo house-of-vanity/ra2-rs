@@ -1,6 +1,6 @@
 //! Initial robot physics adapter: a welded compound body made from component hulls.
 //! Articulated joints/motors can be added independently of BOT decoding and rendering.
-use arena_core::{Model, Quat, Vec3, robot::RobotAssembly};
+use arena_core::{CollisionGeometry, Model, Quat, Vec3, robot::RobotAssembly};
 use bevy_rapier3d::prelude::Collider;
 use std::collections::BTreeMap;
 
@@ -42,9 +42,15 @@ pub fn compound(
 pub fn collision_parts(model: &Model) -> Vec<(String, Collider)> {
     let mut shapes = Vec::new();
     for body in model.all_bodies().into_iter().filter(|b| !b.disabled) {
-        let object = model
-            .object(&body.proxy)
-            .or_else(|| model.object(&body.name));
+        let (first, fallback) = match body.geometry {
+            CollisionGeometry::Other(0)
+            | CollisionGeometry::Convex
+            | CollisionGeometry::TriangleMesh
+            | CollisionGeometry::ConvexProxy
+            | CollisionGeometry::Box => (&body.name, &body.proxy),
+            _ => (&body.proxy, &body.name),
+        };
+        let object = model.object(first).or_else(|| model.object(fallback));
         if let Some(object) = object {
             let vertices = object.positions().collect::<Vec<_>>();
             if let Some(shape) = Collider::convex_hull(&vertices) {
@@ -116,7 +122,54 @@ mod tests {
     use arena_core::{Attachment, Face, Mat4, Object};
 
     #[test]
-    fn wheel_fits_rotated_display_geometry_and_ignores_oversized_contact_sensor() {
+    fn collision_mesh_follows_the_geometry_selector() {
+        use arena_core::Body;
+        let (mut model, _, _) = wheel_with_sensor();
+        model.objects[0].name = "proxy".into();
+        model.objects[1].name = "part".into();
+        for object in &mut model.objects {
+            object.visible = false;
+        }
+        model.bodies.push(Body {
+            name: "part".into(),
+            proxy: "proxy".into(),
+            geometry: CollisionGeometry::Other(0),
+            transform: Mat4::IDENTITY,
+            mass: 1.,
+            display_proxy: String::new(),
+            use_display_proxy: false,
+            disabled: false,
+            initially_sleeping: false,
+            friction: 0.3,
+            restitution: 0.,
+            children: vec![],
+        });
+        for geometry in [
+            CollisionGeometry::Other(0),
+            CollisionGeometry::Convex,
+            CollisionGeometry::TriangleMesh,
+            CollisionGeometry::ConvexProxy,
+            CollisionGeometry::Box,
+        ] {
+            model.bodies[0].geometry = geometry;
+            assert_eq!(collision_parts(&model)[0].0, "part");
+        }
+        for geometry in [
+            CollisionGeometry::TriangleMeshProxy,
+            CollisionGeometry::Other(6),
+            CollisionGeometry::Other(7),
+        ] {
+            model.bodies[0].geometry = geometry;
+            assert_eq!(collision_parts(&model)[0].0, "proxy");
+        }
+        model.objects.remove(0);
+        assert_eq!(collision_parts(&model)[0].0, "part");
+        model.bodies[0].geometry = CollisionGeometry::Other(0);
+        model.objects[0].name = "proxy".into();
+        assert_eq!(collision_parts(&model)[0].0, "proxy");
+    }
+
+    fn wheel_with_sensor() -> (Model, Quat, Vec3) {
         let tilt = Quat::from_rotation_z(0.7);
         let centre = Vec3::new(0.2, -0.1, 0.3);
         let vertices = [-0.2, 0.2]
@@ -158,6 +211,12 @@ mod tests {
             }],
             ..Default::default()
         };
+        (model, tilt, centre)
+    }
+
+    #[test]
+    fn wheel_fits_rotated_display_geometry_and_ignores_oversized_contact_sensor() {
+        let (model, tilt, centre) = wheel_with_sensor();
         let (owner, position, orientation, collider) = wheel_collider(&model).unwrap();
         let shape = collider.raw.as_round_cylinder().unwrap();
         assert_eq!(owner, "tyre");
