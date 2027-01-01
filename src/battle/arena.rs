@@ -269,11 +269,11 @@ fn spawn_inner(
             pose,
             Velocity::zero(),
             ReadWorldMassProperties::default(),
-            if body.mass > 0. && enabled {
+            crate::gameplay::spawn::rigid(if body.mass > 0. && enabled {
                 RigidBody::Dynamic
             } else {
                 RigidBody::Fixed
-            },
+            }),
             Friction::coefficient(body.friction),
             Restitution::coefficient(body.restitution.min(0.3)),
             CollisionGroups::new(Group::GROUP_1, Group::ALL),
@@ -816,6 +816,14 @@ mod tests {
                     )
                     .unwrap()
                     .unwrap_or_else(|e| panic!("{} hazards={enabled}: {e}", descriptor.name));
+                let mut bodies = app
+                    .world_mut()
+                    .query_filtered::<Option<&GyroscopicForces>, With<RigidBody>>();
+                assert!(
+                    bodies
+                        .iter(app.world())
+                        .all(|torque| torque == Some(&GyroscopicForces::disabled()))
+                );
                 assert_eq!(loaded.starts.len(), 4);
                 assert_eq!(
                     loaded.traps.len(),

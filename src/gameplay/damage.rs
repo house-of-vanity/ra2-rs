@@ -545,7 +545,7 @@ pub(crate) fn detach(
             Name::new(format!("Detached assembly {root}")),
             RobotBody,
             RobotOwner(garage.id),
-            RigidBody::Dynamic,
+            super::spawn::rigid(RigidBody::Dynamic),
             collider,
             ColliderMassProperties::MassProperties(MassProperties::from_rapier(
                 detached_properties,

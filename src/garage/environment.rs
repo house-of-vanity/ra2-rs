@@ -135,11 +135,11 @@ pub(crate) fn obstacles(
             .spawn((
                 Name::new(format!("Obstacle / {}", body.name)),
                 ReadWorldMassProperties::default(),
-                if body.mass > 0.0 {
+                crate::gameplay::spawn::rigid(if body.mass > 0.0 {
                     RigidBody::Dynamic
                 } else {
                     RigidBody::Fixed
-                },
+                }),
                 collider,
                 ColliderMassProperties::Mass(body.mass.max(1.0)),
                 Transform::from_translation(position),

@@ -247,7 +247,7 @@ impl Scene {
         let mut entities = BTreeMap::new();
         for b in &source.bodies {
             let mut e = app.world_mut().spawn((
-                b.kind,
+                gameplay::spawn::rigid(b.kind),
                 b.transform,
                 Velocity::zero(),
                 ReadWorldMassProperties::default(),

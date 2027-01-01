@@ -28,6 +28,12 @@ impl TextureSource for Paint<'_> {
         })
     }
 }
+/// A body whose spin only a torque can change, as in the original (`0x522620`). By itself Rapier
+/// adds the gyroscopic torque: it turns a tumbling bar over and doubles the force with which a
+/// running disc pushes back when its robot tips. Every body needs this, on the host and on the client.
+pub(crate) fn rigid(kind: RigidBody) -> (RigidBody, GyroscopicForces) {
+    (kind, GyroscopicForces::disabled())
+}
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn robot(
     commands: &mut Commands,
@@ -320,7 +326,7 @@ pub(crate) fn robot(
             .spawn((
                 Name::new(body.name.clone()),
                 RobotBody,
-                RigidBody::Dynamic,
+                rigid(RigidBody::Dynamic),
                 collider,
                 mass_properties,
                 transform,
