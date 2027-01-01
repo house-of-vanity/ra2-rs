@@ -5,6 +5,8 @@ pub(crate) mod drive;
 pub(crate) mod mass;
 pub(crate) mod numbers;
 pub(crate) mod spawn;
+#[cfg(test)]
+mod stroke_tests;
 pub(crate) mod surface;
 pub(crate) mod tyres;
 use arena_core::mechanism::Command;

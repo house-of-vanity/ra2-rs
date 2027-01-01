@@ -1,24 +1,33 @@
 //! Fixed-step actuation, electricity and pneumatic budgets. No edits to the workshop robot.
 use super::*;
+
+/// Motor gain of the burst weapons: they have their speed within a step, unless that takes more than
+/// their force.
+const STIFF: f32 = 100_000.;
 #[derive(Component)]
 pub(crate) struct Motor(pub usize);
+type Pose = (
+    &'static Transform,
+    &'static mut Velocity,
+    &'static ReadWorldMassProperties,
+);
 pub(crate) fn motors(
     mut host: ResMut<crate::garage::Garage>,
     mut battle: Option<ResMut<crate::battle::Session>>,
     mut joints: Query<(Entity, &Motor, &mut ImpulseJoint)>,
-    poses: Query<&Transform, With<RobotBody>>,
+    mut poses: Query<Pose, With<RobotBody>>,
 ) {
     let client = battle.as_ref().is_some_and(|s| s.network && !s.authority);
     for garage in instances_mut(&mut host, battle.as_deref_mut())
         .filter(|r| r.active && !(client && r.id > 0))
     {
-        motors_for(garage, &mut joints, &poses);
+        motors_for(garage, &mut joints, &mut poses);
     }
 }
 pub(crate) fn motors_for(
     garage: &mut RobotInstance,
     joints: &mut Query<(Entity, &Motor, &mut ImpulseJoint)>,
-    poses: &Query<&Transform, With<RobotBody>>,
+    poses: &mut Query<Pose, With<RobotBody>>,
 ) {
     let RobotInstance {
         tuning,
@@ -58,7 +67,9 @@ pub(crate) fn motors_for(
     let mut axes = rig.joints.iter().map(|j| j.axis).collect::<Vec<_>>();
     for (_, Motor(i), joint) in joints.iter().filter(|(e, _, _)| bodies.contains(e)) {
         let spec = &rig.joints[*i];
-        if let Ok([parent, child]) = poses.get_many([bodies[spec.parent], bodies[spec.child]]) {
+        if let Ok([(parent, ..), (child, ..)]) =
+            poses.get_many([bodies[spec.parent], bodies[spec.child]])
+        {
             axes[*i] = parent.rotation * joint.data.as_ref().local_basis1() * Vec3::X;
             measured[*i] = Some(joint_position(
                 parent,
@@ -77,6 +88,8 @@ pub(crate) fn motors_for(
     });
     let has_control =
         garage.running && rig.control_board && board_alive && damage.health.operational(0);
+    let held = |i: usize, states: &[ActuatorState]| states[i].held(&rig.joints[i]);
+    let before: Vec<bool> = (0..rig.joints.len()).map(|i| held(i, states)).collect();
     let targets = rig
         .joints
         .iter()
@@ -201,31 +214,57 @@ pub(crate) fn motors_for(
         }
         let burst = matches!(spec.kind, ActuatorKind::Burst | ActuatorKind::BurstPiston);
         if burst {
-            let target = position.unwrap_or(spec.start);
-            let error = target - measured[*i].unwrap_or(spec.start);
-            let striking = states[*i].burst_time > 0. && !states[*i].returning;
-            let speed = velocity.abs()
-                * if striking {
-                    tuning.strike_speed_scale
+            let held = held(*i, states);
+            // Between home and stop. A piston's part file allows it 0.2 m behind its home.
+            let limits = if held {
+                [states[*i].position; 2]
+            } else {
+                [spec.start.min(spec.stop), spec.start.max(spec.stop)]
+            };
+            data.set_limits(axis, limits);
+            // A shaft returns without air.
+            let supply = if linear && states[*i].returning && enabled {
+                1.
+            } else {
+                supply
+            };
+            let output = supply * (0.5 + 0.5 * fraction);
+            let (parent, child) = (bodies[spec.parent], bodies[spec.child]);
+            if held {
+                data.set_motor_max_force(axis, 0.);
+                // 480e20 stops an arm dead. A shaft stops against the chassis.
+                if !linear
+                    && !before[*i]
+                    && let Ok((_, mut v, _)) = poses.get_mut(child)
+                {
+                    *v = Velocity::zero();
+                }
+            } else if !linear {
+                // 4814ca rounds down to whole rad/s, after a product just below 1: 50 gives 49.
+                let share = 100. * f64::from(0.01_f32);
+                let speed = (f64::from(velocity * output) * share).trunc() as f32;
+                let force = if activity > 0. {
+                    spec.burst_force
                 } else {
-                    1.
+                    spec.force
                 };
-            // Native velocity motor with a torque cap, fast stroke and slower return.
-            data.set_motor_velocity(
-                axis,
-                (error * if striking { 60. } else { 20. }).clamp(-speed, speed),
-                tuning.motor_damping * if striking { 1.5 } else { 1. },
-            );
-            if let Some(limits) = spec.limits {
-                data.set_limits(
-                    axis,
-                    if states[*i].burst_time <= 0. && error.abs() < 0.05 {
-                        [spec.start, spec.start]
-                    } else {
-                        limits
-                    },
-                );
+                data.set_motor_velocity(axis, speed, STIFF);
+                data.set_motor_max_force(axis, output * force * tuning.motor_force_scale);
+            } else if let (Some(now), Some(end)) = (measured[*i], position)
+                && let Ok([(pose, base, _), (_, mut shaft, mass)]) =
+                    poses.get_many_mut([parent, child])
+            {
+                // 4b5240 pushes the shaft alone. The chassis only feels it stop.
+                let slide = pose.rotation * data.local_basis1() * Vec3::X;
+                let way = velocity.signum();
+                let left = (end - now) * way;
+                let speed = (shaft.linear - base.linear).dot(slide) * way;
+                if left >= 0.05 && speed < velocity.abs() {
+                    let force = 100. * output * spec.force;
+                    shaft.linear += slide * way * force * mass.effective_inv_mass.x * dt;
+                }
             }
+            continue;
         } else if let Some(position) = position {
             data.set_motor_position(axis, position, tuning.servo_stiffness, tuning.servo_damping);
         } else if wheel_radii[*i].is_some() {
@@ -235,12 +274,7 @@ pub(crate) fn motors_for(
         } else {
             data.set_motor_velocity(axis, velocity, tuning.motor_damping);
         }
-        let native_torque = if burst && !states[*i].returning && activity > 0. {
-            spec.burst_force * tuning.strike_force_scale
-        } else {
-            spec.force
-        };
-        let torque = (native_torque * tuning.motor_force_scale).min(wheel_radii[*i].map_or(
+        let torque = (spec.force * tuning.motor_force_scale).min(wheel_radii[*i].map_or(
             f32::INFINITY,
             |radius| {
                 connected_mass * tuning.wheel_drive_acceleration * radius
