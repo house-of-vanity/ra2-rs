@@ -327,6 +327,37 @@ fn native_prediction_replay_is_resource_safe_and_phase_reset_drops_old_fire() {
 
 #[test]
 #[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
+fn native_prediction_replays_a_wall_with_the_wheels_of_the_confirmed_step() {
+    let (source, initial) = source("C.R.U.S.H");
+    let mut host = Scene::new(source.clone()).unwrap();
+    host.restore(&initial).unwrap();
+    let mut p = Prediction::default();
+    let mut stats = Stats::default();
+    p.confirm(Some(source), &initial, 0, &mut stats).unwrap();
+    let mut frames = VecDeque::new();
+    // Full throttle into the garage wall. Frames arrive 24 steps late.
+    for step in 1..=480 {
+        let document = host.robot().document.as_ref().unwrap();
+        let keys = document.controllers.iter().flat_map(|c| &c.keys);
+        let forward = |key: &Vec<i32>| key.get(key.len().saturating_sub(2)) == Some(&17);
+        let levels = keys.map(|key| if forward(key) { 255 } else { 0 });
+        p.advance(levels.collect(), &mut stats);
+        host.step(p.pending.back().unwrap());
+        if step % 4 == 0 {
+            frames.push_back(frame(&host, step, step));
+        }
+        if frames.len() > 6 {
+            let late = frames.pop_front().unwrap();
+            p.confirm(None, &late, 0, &mut stats).unwrap();
+        }
+    }
+    println!("p95 {:.4} m, largest {:.4} m", stats.p95(), stats.maximum);
+    // With the wheels' memory of a later step this was 0.008 m.
+    assert!(stats.p95() < 0.005, "{} m", stats.p95());
+}
+
+#[test]
+#[ignore = "requires original BOT/CFZ/garage assets; no window or GPU"]
 fn native_prediction_history_is_bounded_and_old_checkpoint_recovers() {
     let (source, initial) = source("C.R.U.S.H");
     let mut p = Prediction::default();
@@ -335,6 +366,8 @@ fn native_prediction_history_is_bounded_and_old_checkpoint_recovers() {
     for tick in 1..=400 {
         let v = input(p.scene.as_ref().unwrap(), tick);
         p.advance(v, &mut stats);
+        // The confirmed step stays until the client gives up on it.
+        assert_eq!(p.grounds[0].0, tick.saturating_sub(HISTORY as u64));
     }
     assert_eq!(p.pending.len(), HISTORY);
     assert_eq!(p.history.len(), HISTORY);
