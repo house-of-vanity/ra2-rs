@@ -78,6 +78,9 @@ impl Reservoir {
         self.remaining = self.capacity;
     }
 }
+/// How far a steering unit turns its wheels, in radians, and how fast.
+pub const STEERING_LOCK: f32 = std::f32::consts::FRAC_PI_6;
+pub const STEERING_SPEED: f32 = 4.;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Command {
     pub drive: f32,
@@ -309,7 +312,13 @@ impl ActuatorState {
                 command.drive * joint.speed,
                 command.drive.abs().max(command.steer.abs()),
             ),
-            ActuatorKind::Steering => (Some(command.steer * 0.6), 0.0, command.steer.abs()),
+            ActuatorKind::Steering => {
+                // 4f67c3 and 5089d0. The angle follows the key alone: a weak battery or a damaged
+                // unit only pushes less.
+                let step = STEERING_SPEED * dt;
+                self.position += (command.steer * STEERING_LOCK - self.position).clamp(-step, step);
+                (Some(self.position), 0.0, command.steer.abs())
+            }
             ActuatorKind::Servo | ActuatorKind::Piston => {
                 self.position += command.drive * joint.speed * dt;
                 if let Some([min, max]) = joint.limits {
@@ -432,6 +441,23 @@ mod tests {
 #[cfg(test)]
 mod actuator_tests {
     use super::*;
+    #[test]
+    fn a_steering_unit_reaches_thirty_degrees_in_an_eighth_of_a_second() {
+        let j = joint(ActuatorKind::Steering);
+        let mut s = ActuatorState::default();
+        let right = Command {
+            steer: -1.,
+            ..Default::default()
+        };
+        for _ in 0..12 {
+            s.step(&j, right, 1. / 120., Some(0.));
+        }
+        assert!((s.position + 0.4).abs() < 1e-5, "{}", s.position);
+        for _ in 0..4 {
+            s.step(&j, right, 1. / 120., Some(0.));
+        }
+        assert!((s.position.to_degrees() + 30.).abs() < 1e-3);
+    }
     fn joint(kind: ActuatorKind) -> RigJoint {
         RigJoint {
             component: 0,

@@ -241,15 +241,18 @@ pub fn build(
                     pivot.axis = part.transform.transform_vector3(local_axis).normalize();
                     pivot.child_rotation = Quat::IDENTITY;
                     pivot.start = 0.;
-                    pivot.stop = 0.6;
-                    pivot.limits = Some([-0.6, 0.6]);
+                    pivot.stop = STEERING_LOCK;
+                    pivot.limits = Some([-STEERING_LOCK, STEERING_LOCK]);
                     pivot.motion = JointKind::Hinge {
                         limited: true,
                         friction: 0.,
-                        limits: [-0.6, 0.6],
+                        limits: [-STEERING_LOCK, STEERING_LOCK],
                     };
                     pivot.electricity *= 0.1;
                     rig.joints.push(pivot);
+                    // A steering unit has one number in `power`: the force that pushes its
+                    // wheels (4f6700). Spin motors have their speed there.
+                    spec.force = power.first().copied().unwrap_or(spec.force);
                     spec.parent = knuckle;
                     spec.kind = ActuatorKind::Spin;
                     spec.limits = None;
