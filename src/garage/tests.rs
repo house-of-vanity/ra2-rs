@@ -410,8 +410,8 @@ fn native_tank_turning_profile() {
                             false,
                         );
                         assert!(
-                            position.abs() < 0.68,
-                            "steering knuckle escaped its limits: {position}"
+                            (position.abs() - STEERING_LOCK).abs() < 0.02,
+                            "driving pushed the steered wheel to {position}"
                         );
                     }
                 }

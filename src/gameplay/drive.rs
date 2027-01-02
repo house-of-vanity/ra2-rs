@@ -130,6 +130,18 @@ pub(crate) fn motors_for(
     thrust.resize(rig.joints.len(), 0.);
     for (_, Motor(i), mut joint) in joints.iter_mut().filter(|(e, _, _)| bodies.contains(e)) {
         let spec = &rig.joints[*i];
+        if spec.kind == ActuatorKind::Steering {
+            // The original moves the zero of the hinge itself (52b610), so driving can't push the
+            // wheels off their angle. Here the motor turns and holds them, and the limits help in a
+            // crash.
+            let angle = states[*i].position;
+            let behind = angle - measured[*i].unwrap_or(angle);
+            let data = joint.data.as_mut();
+            data.set_limits(JointAxis::AngX, [angle, angle]);
+            data.set_motor_velocity(JointAxis::AngX, behind / dt, 100_000.);
+            data.set_motor_max_force(JointAxis::AngX, f32::MAX);
+            continue;
+        }
         let (position, velocity, activity) = targets[*i];
         let linear = matches!(spec.kind, ActuatorKind::Piston | ActuatorKind::BurstPiston);
         let axis = if linear {
